@@ -18,7 +18,7 @@ let appName = '';
 let D = null, topIdx = 0, mods = new Map();
 let S;                                  // 펼침 상태
 const resetState = () => { S = { open: new Set(), groups: new Set(), unstacked: new Set() }; cache.clear(); nodes.clear(); sel = null; hl = null; };
-const O = { simple: true, hideClk: true, stack: true, group: true, hideNc: false, logic: false, auto: true, dark: false, color: 'none' };
+const O = { simple: true, hideClk: true, stack: true, group: true, hideNc: false, logic: false, auto: true, dark: false, color: 'mod' };
 // 옵션과 뷰는 실행할 때마다 포트가 바뀌므로 브라우저 대신 실행 파일 쪽에 저장한다.
 const store = (key, val) => api('/api/store?key=' + encodeURIComponent(key), val === undefined ? {} : { method: 'POST', body: JSON.stringify(val) });
 const saveOptions = () => store('options', O).catch(e => console.warn(e.message));
@@ -169,7 +169,7 @@ function afterLayout() {
   legend();
 }
 function legend() {
-  const g = $('legend'); g.hidden = O.color === 'none' || !D; g.replaceChildren(); if (g.hidden) return;
+  const g = $('legend'); g.hidden = O.color === 'none' || O.color === 'mod' || !D; g.replaceChildren(); if (g.hidden) return;
   if (O.color === 'ff') {
     const bar = el('div', 'ramp'); (O.dark ? RAMPD : RAMP).forEach(c => { const i = el('i'); i.style.background = c; bar.append(i); });
     const ax = el('div', 'ends'); ax.append(el('span', '', '0'), el('span', '', full(heatMax)));
@@ -187,7 +187,8 @@ const HEAD = 34, FOOT = 18, PH = 17, elk = new ELK({ workerUrl: '/elk-worker.js'
 const mctx = document.createElement('canvas').getContext('2d');
 // Times New Roman이 없는 RHEL에서는 글자 폭이 같은 Liberation Serif가 대신 쓰인다. 한글 경로만 바탕체 계열로 나온다.
 const FONT = '"Times New Roman","Liberation Serif","Nimbus Roman",Batang,"Noto Serif CJK KR",serif';
-const textW = (t, px, bold) => { mctx.font = `${bold ? '600 ' : ''}${px}px ${FONT}`; return mctx.measureText(t).width; };
+const BIG = 200;                          // 이보다 큰 글자는 이 크기로 놓고 확대해 그린다 (브라우저의 글자 크기 한계를 피하고 윤곽선으로 그려진다)
+const textW = (t, px, bold) => { const p = Math.min(px, BIG); mctx.font = `${bold ? '600 ' : ''}${p}px ${FONT}`; return mctx.measureText(t).width * px / p; };
 const cache = new Map();                // 경로 -> { sig, layout }
 const nodes = new Map();                // 경로 -> { mod, inst, parent } (강조 추적과 검색용)
 
@@ -410,7 +411,10 @@ function fitText(t, maxW, px, min, bold) {
 function label(t, x, y, px, color, align = 'left', bold = false, alpha = 1, italic = false) {
   if (alpha <= 0.02) return;
   ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
-  ctx.font = `${italic ? 'italic ' : ''}${bold ? '600 ' : ''}${px}px ${FONT}`; ctx.fillText(t, x, y); ctx.globalAlpha = 1;
+  ctx.font = `${italic ? 'italic ' : ''}${bold ? '600 ' : ''}${Math.min(px, BIG)}px ${FONT}`;
+  if (px <= BIG) ctx.fillText(t, x, y);
+  else if (y > -px && y < VH + px) { ctx.save(); ctx.translate(x, y); ctx.scale(px / BIG, px / BIG); ctx.fillText(t, 0, 0); ctx.restore(); }
+  ctx.globalAlpha = 1;
 }
 
 let VW = 0, VH = 0;
@@ -423,11 +427,15 @@ function paint() {
   hits = [];
   if (root) container(root, V.x, V.y, 0, { path: root.path, name: root.path, mod: root.mod });
 }
+// 크게 확대하면 화면 밖 좌표가 아주 커져 캔버스의 정밀도를 넘는다. 가로세로 선뿐이라 화면 밖에서 잘라도 그림은 같다.
+const cx = v => Math.max(-9999, Math.min(VW + 9999, v)), cy = v => Math.max(-9999, Math.min(VH + 9999, v));
+const box = (x, y, w, h) => [cx(x), cy(y), cx(x + w) - cx(x), cy(y + h) - cy(y)];
+const G = () => Math.max(1, V.k);        // 1배보다 확대하면 선 굵기와 여백도 같은 비율로 커진다
 const seen = (x, y, w, h) => x < VW && y < VH && x + w > 0 && y + h > 0;
 
 function toggleButton(x, y, s, plus, act) {
   if (exporting) return;
-  ctx.fillStyle = C.bg; ctx.strokeStyle = C.boxS; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, s / 2, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = C.bg; ctx.strokeStyle = C.boxS; ctx.lineWidth = Math.max(1, s / 16); ctx.beginPath(); ctx.arc(x, y, s / 2, 0, 7); ctx.fill(); ctx.stroke();
   ctx.lineWidth = Math.max(1.2, s / 11); ctx.beginPath();
   ctx.moveTo(x - s * .24, y); ctx.lineTo(x + s * .24, y);
   if (plus) { ctx.moveTo(x, y - s * .24); ctx.lineTo(x, y + s * .24); }
@@ -447,16 +455,17 @@ function groupHit(p, path, x, y, w) {
   hits.push({ x, y: y - 8 * V.k, w, h: 16 * V.k, cursor: 'pointer', tip: p.closed ? 'Click to expand this port group' : 'Click to collapse this port group', act: () => toggle(S.groups, path + SEP + SEP + p.group, path) });
 }
 
-const lineW = bus => O.simple ? Math.max(.9, Math.min(1.4, V.k + .4) * (bus ? 1.7 : 1)) : bus ? Math.max(1.1, Math.min(4, 2.6 * V.k)) : Math.max(.6, Math.min(2, 1.1 * V.k));
+const lineW = bus => O.simple ? Math.max(.9, (V.k < 1 ? V.k + .4 : 1.4 * V.k) * (bus ? 1.7 : 1)) : bus ? Math.max(1.1, 2.4 * V.k) : Math.max(.6, 1.1 * V.k);
 // 선의 마지막 점에 붙일 화살촉. 선이 화살촉을 뚫고 나오지 않도록 q의 끝점을 화살촉 뒤쪽으로 당긴다.
 function arrow(q, lw, inset) {
   const [ax, ay] = q.at(-2), [bx, by] = q.at(-1), dx = Math.sign(bx - ax), dy = dx ? 0 : Math.sign(by - ay);
   const X = bx - dx * inset, Y = by - dy * inset, room = Math.abs(bx - ax) + Math.abs(by - ay) - inset;
-  const len = Math.min((8 + lw * 2.2) * Math.min(1.3, Math.max(.45, V.k)), Math.max(3, room * .85)), half = Math.max(len * .36, lw * 1.2);
+  const len = Math.min((8 * G() + lw * 2.2) * Math.min(1, Math.max(.45, V.k)), Math.max(3, room * .85)), half = Math.max(len * .36, lw * 1.2);
   q[q.length - 1] = [X - dx * len * .8, Y - dy * len * .8];
   return [X, Y, dx, dy, len, half];
 }
 function head([X, Y, dx, dy, len, half]) {
+  if (!seen(X - len, Y - len, 2 * len, 2 * len)) return;
   // 뒤쪽이 살짝 파인 논문 도면식 화살촉
   const at = (l, h) => [X - dx * l - dy * h, Y - dy * l - dx * h];
   ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(...at(len, half)); ctx.lineTo(...at(len * .8, 0)); ctx.lineTo(...at(len, -half)); ctx.fill();
@@ -486,13 +495,14 @@ function busLabels(L) {
   });
   return out;
 }
-function container(L, x, y, depth, info) {
+function container(L, x, y, depth, info, up) {
   const k = V.k, w = L.w * k, h = L.h * k;
   if (!seen(x, y, w, h)) return;
-  if (w < 150 && depth) return solid({ b: info, w: L.w, h: L.h, ports: [], inner: L }, x, y);
+  if (w < 150 && depth) return solid({ b: info, w: L.w, h: L.h, ports: [], inner: L }, x, y, up);
   const m = D.modules[L.mod], on = sel && sel.path === L.path;
-  ctx.fillStyle = C.cont[depth % 2]; ctx.fillRect(x, y, w, h);
-  ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 : depth ? 1.2 : 2; ctx.strokeRect(x, y, w, h);
+  const back = O.color === 'mod' && depth ? kindFill(up, m.n, true) : C.cont[depth % 2], g = G();
+  ctx.fillStyle = back; ctx.fillRect(...box(x, y, w, h));
+  ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = (on ? 2.5 : depth ? 1.2 : 2) * g; ctx.strokeRect(...box(x, y, w, h));
   hits.push({ x, y, w, h, node: { path: L.path, mod: L.mod }, bg: true });
 
   const pa = smooth(4.5, 8.5, 10 * k), net = hl && hl.get(L.path);
@@ -502,14 +512,14 @@ function container(L, x, y, depth, info) {
     const cdc = O.color === 'clk' && e.cdc.length;
     const col = lit ? C.acc : cdc ? C.crit : e.role === 'c' ? C.clk : e.role === 'r' ? C.rst : e.bits > 1 ? C.bus : C.wire;
     ctx.strokeStyle = col; ctx.globalAlpha = lit ? 1 : hl ? .18 : lerp(.55, 1, smooth(.15, .5, k));
-    const lw = lineW(e.bits > 1) + (lit ? .8 : 0), inset = O.simple ? 0 : 2 * k * pa, q = e.pts.map(([a, b]) => [x + a * k, y + b * k]);
+    const lw = lineW(e.bits > 1) + (lit ? .8 * g : 0), inset = O.simple ? 0 : 2 * k * pa, q = e.pts.map(([a, b]) => [x + a * k, y + b * k]);
     ctx.lineWidth = lw;
     const heads = [];
     if (k > .25) { if (e.toB && e.b.b !== -1) heads.push(arrow(q, lw, inset)); if (e.toA && e.a.b !== -1) { q.reverse(); heads.push(arrow(q, lw, inset)); } }
-    if (cdc) ctx.setLineDash([7, 4]);
-    ctx.beginPath(); q.forEach(([a, b], i) => i ? ctx.lineTo(a, b) : ctx.moveTo(a, b)); ctx.stroke(); ctx.setLineDash([]);
+    if (cdc) ctx.setLineDash([7 * g, 4 * g]);
+    ctx.beginPath(); q.forEach(([a, b], i) => i ? ctx.lineTo(cx(a), cy(b)) : ctx.moveTo(cx(a), cy(b))); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = col; heads.forEach(head);
-    if (k > .4) for (const [a, b] of e.dots) { ctx.beginPath(); ctx.arc(x + a * k, y + b * k, lw * .7 + 1.3, 0, 7); ctx.fill(); }
+    if (k > .4) for (const [a, b] of e.dots) if (seen(x + a * k - 9 * g, y + b * k - 9 * g, 18 * g, 18 * g)) { ctx.beginPath(); ctx.arc(x + a * k, y + b * k, lw * .7 + 1.3 * g, 0, 7); ctx.fill(); }
     ctx.globalAlpha = 1;
   };
   for (const e of L.lines) {
@@ -522,69 +532,81 @@ function container(L, x, y, depth, info) {
   // 경계 포트: 테두리에서 안쪽 이름표까지 잇는다.
   for (const p of L.ports) {
     const west = p.side === 'W', bx = west ? x : x + w, py = y + p.y * k;
-    if (py < -20 || py > VH + 20) continue;
+    if (py < -20 * g || py > VH + 20 * g) continue;
     if (p.lx != null) {
       const ex = x + (west ? p.lx + p.lw : p.lx) * k;
       const lit = net && p.m.some(i => net.has(L.md.ports[i].net));
       ctx.strokeStyle = lit ? C.acc : p.role === 'c' ? C.clk : p.role === 'r' ? C.rst : p.w > 1 ? C.bus : C.wire;
-      ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.55, 1, smooth(.15, .5, k)); ctx.lineWidth = lineW(p.w > 1) + (lit ? .8 : 0);
+      ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.55, 1, smooth(.15, .5, k)); ctx.lineWidth = lineW(p.w > 1) + (lit ? .8 * g : 0);
       const q = [[ex, py], [bx, py]], hd = p.tip && k > .25 && arrow(q, ctx.lineWidth, 0);
-      ctx.beginPath(); ctx.moveTo(...q[0]); ctx.lineTo(...q[1]); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx(q[0][0]), cy(q[0][1])); ctx.lineTo(cx(q[1][0]), cy(q[1][1])); ctx.stroke();
       if (hd) { ctx.fillStyle = ctx.strokeStyle; head(hd); }
       ctx.globalAlpha = 1;
     }
     if (!p.bundle) portMark(p, bx, py, west, pa);
     const tx = west ? x + (p.lx != null ? p.lx + 6 : 8) * k : p.lx != null ? x + (p.lx + p.lw - 6) * k : bx - 8 * k, tw = textW(portText(p), 10) * k;
-    if (pa > .02) { ctx.globalAlpha = pa; ctx.fillStyle = C.cont[depth % 2]; ctx.fillRect(west ? tx - 2 : tx - tw - 2, py - 6 * k, tw + 4, 12 * k); ctx.globalAlpha = 1; }
+    if (pa > .02) { ctx.globalAlpha = Math.min(1, pa * 6); ctx.fillStyle = back; ctx.fillRect(west ? tx - 2 : tx - tw - 2, py - 6 * k, tw + 4, 12 * k); ctx.globalAlpha = 1; }
     label(portText(p), tx, py, 10 * k, p.closed ? C.acc : p.nc ? C.dim : C.text, west ? 'left' : 'right', false, pa);
     groupHit(p, L.path, west ? tx : tx - tw, py, tw);
   }
   if (L.logic) {
-    const g = L.logic; ctx.fillStyle = C.black; ctx.strokeStyle = C.boxS; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    const g = L.logic, g0 = G(); ctx.fillStyle = C.black; ctx.strokeStyle = C.boxS; ctx.lineWidth = g0; ctx.setLineDash([4 * g0, 3 * g0]);
     ctx.fillRect(x + g.x * k, y + g.y * k, g.w * k, g.h * k); ctx.strokeRect(x + g.x * k, y + g.y * k, g.w * k, g.h * k); ctx.setLineDash([]);
     label('Logic', x + (g.x + g.w / 2) * k, y + (g.y + g.h / 2) * k, 12 * k, C.dim, 'center', false, smooth(5, 8, 12 * k));
   }
   for (const b of L.boxes) {
     const bx = x + b.x * k, by = y + b.y * k;
-    if (b.inner) container(b.inner, bx, by, depth + 1, b.b); else solid(b, bx, by);
+    if (b.inner) container(b.inner, bx, by, depth + 1, b.b, m); else solid(b, bx, by, m);
   }
   // 버스 폭 라벨
   const la = smooth(5.5, 7, 9 * k);
   if (la > .02) for (const { x: lx, y: ly, t, side } of L.labs ||= busLabels(L)) {
     // 논문 도면의 버스 표기: 선을 가로지르는 사선과 그 옆의 비트 수
     const px = x + lx * k, py = y + ly * k;
-    if (!seen(px - 60, py - 20, 120, 40)) continue;
+    if (!seen(px - 60 * g, py - 20 * g, 120 * g, 40 * g)) continue;
     ctx.globalAlpha = la; ctx.strokeStyle = C.wire; ctx.lineWidth = Math.max(.8, 1.1 * k);
     ctx.beginPath(); ctx.moveTo(px - 3 * k, py + 5 * k); ctx.lineTo(px + 3 * k, py - 5 * k); ctx.stroke(); ctx.globalAlpha = 1;
     label(t, px + (side ? 7 : 5) * k, py - (side ? 0 : 7) * k, 10 * k, C.text, 'left', false, la);
   }
   // 제목: 화면에서 너무 작아지지 않게 하고, 위쪽이 화면 밖이면 따라 내려온다.
-  const pin = y < depth * 27, tp = fitText(m.n + (depth ? '   ' + info.name : ''), Math.min(w, VW) - 46, Math.min(pin ? 14 : 24, Math.max(11, 15 * k)), 9, true);
+  const pin = y + HEAD * k < (depth + 1) * 27, tp = fitText(m.n + (depth ? '   ' + info.name : ''), pin ? Math.min(w, VW) - 46 : w - 46 * g, pin ? 14 : Math.max(11, 15 * k), 9, true);
   if (tp) {
-    const hh = pin ? Math.min(27, h) : Math.max(HEAD * k, tp.px + 8), ty = Math.min(Math.max(y, depth * 27), y + h - hh), tx = Math.max(x, 0);
-    const tw = textW(tp.t, tp.px, true);
-    ctx.globalAlpha = .93; ctx.fillStyle = C.cont[depth % 2]; ctx.fillRect(tx + 2, ty + 2, Math.min(w - 4, tw + 48), hh - 3); ctx.globalAlpha = 1;
-    label(tp.t, tx + 12, ty + hh / 2, tp.px, C.text, 'left', true);
-    if (depth) toggleButton(tx + tw + 28, ty + hh / 2, Math.max(13, Math.min(20, 16 * k)), false, () => toggle(S.open, L.path, L.path));
+    const u = pin ? 1 : g, hh = pin ? Math.min(27, h) : Math.max(HEAD * k, tp.px + 8), ty = pin ? Math.min(Math.max(y, depth * 27), y + h - hh) : y, tw = textW(tp.t, tp.px, true);
+    const tx = Math.max(x, Math.min(0, x + w - tw - 50 * u));
+    ctx.globalAlpha = .93; ctx.fillStyle = back; ctx.fillRect(...box(tx + 2 * u, ty + 2 * u, Math.min(w - 4 * u, tw + 48 * u), hh - 3 * u)); ctx.globalAlpha = 1;
+    label(tp.t, tx + 12 * u, ty + hh / 2, tp.px, C.text, 'left', true);
+    if (depth) toggleButton(tx + tw + 28 * u, ty + hh / 2, pin ? 16 : Math.max(13, 16 * k), false, () => toggle(S.open, L.path, L.path));
   }
 }
 
-function solid(o, x, y) {
+// 블록 색: 같은 부모 아래에서 같은 모듈은 같은 색. 펼친 블록은 같은 색을 옅게 칠한다.
+const TINT = ['#d3e3f5', '#fae0ca', '#d9ebcf', '#fbeebd', '#e3d9f0', '#cdeae6', '#f6d6da', '#e6dfd0'], TINTD = ['#24405f', '#59391f', '#2c4a24', '#51481d', '#40315a', '#1d4a48', '#572c33', '#454034'];
+const kinds = new WeakMap();
+function kindFill(up, name, pale) {
+  let o = up && kinds.get(up);
+  if (up && !o) kinds.set(up, o = new Map([...new Set(up.kids.map(q => D.modules[q[1]].n))].map((n, i) => [n, i])));
+  const c = (O.dark ? TINTD : TINT)[(o?.get(name) ?? 0) % TINT.length];
+  if (!pale) return c;
+  const h = (t, i) => parseInt(t.slice(i, i + 2), 16);
+  return '#' + [1, 3, 5].map(i => Math.round(lerp(h(C.bg, i), h(c, i), .32)).toString(16).padStart(2, '0')).join('');
+}
+
+function solid(o, x, y, up) {
   const k = V.k, w = o.w * k, h = o.h * k, b = o.b;
-  if (!seen(x - 8, y - 8, w + 16, h + 16)) return;
+  if (!seen(x - 8 * G(), y - 8 * G(), w + 24 * G(), h + 24 * G())) return;
   const m = D.modules[b.mod], on = sel && sel.path === b.path, black = m.k === 'b';
-  const frame = (dx, dy) => { ctx.fillRect(x + dx, y + dy, w, h); ctx.strokeRect(x + dx, y + dy, w, h); };
+  const frame = (dx, dy) => { const q = box(x + dx, y + dy, w, h); ctx.fillRect(...q); ctx.strokeRect(...q); }, g = G();
   const heat = O.color === 'ff' && heatFill(ffOf(b)), ink = heat ? heat.ink : C.text, dim = heat ? heat.ink : C.dim, link = heat ? heat.ink : C.acc;
-  ctx.fillStyle = heat ? heat.fill : black ? C.black : C.box; ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 : Math.max(.7, Math.min(1.5, 1.2 * k));
-  if (black) ctx.setLineDash([5, 3]);
-  if (b.stack) { const d = Math.min(5, 5 * k + 1); frame(d * 2, d * 2); frame(d, d); }
+  ctx.fillStyle = heat ? heat.fill : black ? C.black : O.color === 'mod' ? kindFill(up, m.n) : C.box; ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 * g : Math.max(.7, 1.2 * k);
+  if (black) ctx.setLineDash([5 * g, 3 * g]);
+  if (b.stack) { const d = Math.max(5 * k, Math.min(5, 5 * k + 1)); frame(d * 2, d * 2); frame(d, d); }
   frame(0, 0); ctx.setLineDash([]);
   hits.push({ x, y, w, h, node: b });
   if (O.color === 'clk') {
     // 왼쪽 띠: 클럭 도메인별 FF 비율
-    const dm = domainMix(b), sum = dm.reduce((s, d) => s + d[1], 0), bw = Math.max(3, Math.min(6, 4.5 * k)); let yy = y + 1;
-    if (sum) { ctx.globalAlpha = .13; ctx.fillStyle = domColor(dm[0][0]); ctx.fillRect(x + 1, y + 1, w - 2, h - 2); ctx.globalAlpha = 1; }
-    for (const [n, v] of dm) { const hh = (h - 2) * v / sum; ctx.fillStyle = domColor(n); ctx.fillRect(x + 1, yy, bw, Math.max(1, hh - (hh > 6 ? 1 : 0))); yy += hh; }
+    const dm = domainMix(b), sum = dm.reduce((s, d) => s + d[1], 0), bw = Math.max(3, 4.5 * k); let yy = y + 1;
+    if (sum) { ctx.globalAlpha = .13; ctx.fillStyle = domColor(dm[0][0]); ctx.fillRect(...box(x + 1, y + 1, w - 2, h - 2)); ctx.globalAlpha = 1; }
+    for (const [n, v] of dm) { const hh = (h - 2) * v / sum; ctx.fillStyle = domColor(n); ctx.fillRect(...box(x + 1, yy, bw, Math.max(1, hh - (hh > 6 ? 1 : 0)))); yy += hh; }
   }
   const pa = o.ports.length ? smooth(4.5, 8.5, 10 * k) : 0, ma = smooth(3.2, 5.5, 10 * k) * (o.inner ? 0 : 1);
   if (o.detail) {
@@ -601,22 +623,22 @@ function solid(o, x, y) {
     label(portText(p), west ? px + 8 * k : px - 8 * k, py, 10 * k, p.closed ? link : p.nc ? dim : ink, west ? 'left' : 'right', false, pa);
     groupHit(p, b.path, west ? px : px - w / 2, py, w / 2);
   }
-  const btn = (D.modules[b.mod].kids.length > 0 || b.stack) && w > 34 && h > 20, bs = Math.max(13, Math.min(22, 15 * k));
+  const btn = (D.modules[b.mod].kids.length > 0 || b.stack) && w > 64 && h > 26, bs = Math.max(13, 15 * k);
   // 모듈명과 인스턴스명은 블록 가운데에 두고, 포트 이름이 나타나면 위쪽 머리글 자리로 올라간다.
-  const up = o.detail ? (exporting ? 0 : smooth(5, 6.5, 5.5 * k)) : ma, big = o.detail ? lerp(17, 14, up) : 14;
-  const tp = w > 24 && fitText(m.n, w - 10 - (btn && !exporting ? (bs * 2 + 8) * up : 0), Math.min(26, Math.max(11, big * k)), 7, true);
+  const lift = o.detail ? (exporting ? 0 : smooth(5, 6.5, 5.5 * k)) : ma, big = o.detail ? lerp(17, 14, lift) : 14;
+  const tp = w > 24 && fitText(m.n, w - 10 * g - (btn && !exporting ? (bs * 2 + 8 * g) * (h / 2 - 16 * k < bs + 4 * g ? 1 : lift) : 0), Math.max(11, big * k), 7, true);
   const over = b.insts?.[0].o, pv = over && over.map(n => `${n}=${(m.p.find(q => q[0] === n) || [0, '?'])[1]}`).join(', ');
-  const sub = ma > .02 && fitText((b.stack ? `×${b.stack}  ` : '') + b.name + (pv ? ` (${pv})` : ''), w - 16 * k, Math.min(20, 11 * k), Math.min(18, 10 * k));
+  const sub = ma > .02 && fitText((b.stack ? `×${b.stack}  ` : '') + b.name + (pv ? ` (${pv})` : ''), w - 16 * k, 11 * k, 10 * k);
   const mid = y + h / 2 - (sub ? 8 * k * ma : 0);
-  if (tp && h > tp.px) label(tp.t, x + w / 2, lerp(mid, y + 12 * k, up), tp.px, ink, 'center', true);
+  if (tp && h > tp.px) label(tp.t, x + w / 2, lerp(mid, y + 12 * k, lift), tp.px, ink, 'center', true);
   if (ma > .02) {
-    if (sub) label(sub.t, x + w / 2, lerp(mid + 17 * k, y + 26 * k, up), sub.px, dim, 'center', false, ma, true);
+    if (sub) label(sub.t, x + w / 2, lerp(mid + 17 * k, y + 26 * k, lift), sub.px, dim, 'center', false, ma, true);
     if (badFiles.has(m.file)) label('Syntax error', x + w / 2, y + h - 9 * k, 9 * k, heat ? ink : C.crit, 'center', true, ma);
     if (m.tff) label(`FF ${fmt(ffOf(b))}b`, x + 8 * k, y + h - 9 * k, 10 * k, heat ? ink : C.ff, 'left', false, ma);
     if (m.ti) label(`${fmt(m.ti)} inst.`, x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
     if (black) label('Undefined', x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
   }
-  if (btn) toggleButton(x + w - bs / 2 - 4, y + bs / 2 + 4, bs, !o.inner, () => b.stack ? toggle(S.unstacked, b.path, b.path.slice(0, b.path.lastIndexOf(SEP))) : toggle(S.open, b.path, b.path));
+  if (btn) toggleButton(x + w - bs / 2 - 4 * g, y + bs / 2 + 4 * g, bs, !o.inner, () => b.stack ? toggle(S.unstacked, b.path, b.path.slice(0, b.path.lastIndexOf(SEP))) : toggle(S.open, b.path, b.path));
 }
 
 /* ---------- 조작 ---------- */
@@ -729,7 +751,7 @@ cv.addEventListener('pointerleave', () => { $('tip').hidden = true; });
 cv.addEventListener('dblclick', e => { const h = hitAt(e.offsetX, e.offsetY); if (h?.node) zoomTo(locate(h.node.path)); });
 cv.addEventListener('wheel', e => {
   e.preventDefault(); anim++;
-  const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 16 : 1) * (e.ctrlKey ? .01 : .0016)), k = Math.min(6, Math.max(.004, V.k * f));
+  const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 16 : 1) * (e.ctrlKey ? .01 : .0016)), k = Math.min(1e6, Math.max(1e-4, V.k * f));
   V.x = e.offsetX - (e.offsetX - V.x) * k / V.k; V.y = e.offsetY - (e.offsetY - V.y) * k / V.k; V.k = k; draw();
 }, { passive: false });
 new ResizeObserver(draw).observe($('stage'));
