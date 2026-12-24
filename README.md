@@ -7,7 +7,7 @@
 
 - Windows: `rtl2block.exe`를 두 번 누릅니다.
 - Red Hat: `./rtl2block` 또는 `./rtl2block /path/to/rtl`
-- 시험용 RTL이 없으면 NVDLA(github.com/nvdla/hw)를 받아 `vmod` 폴더를 고르세요.
+- 시험용 RTL이 없으면 저장소의 `example/mini_soc` 폴더를 고르세요. 큰 설계는 NVDLA(github.com/nvdla/hw)의 `vmod` 폴더가 좋습니다.
 
 브라우저가 자동으로 열리지 않으면 창에 표시된 주소를 브라우저에 붙여 넣으세요. `--help`로 옵션을 볼 수 있습니다.
 
