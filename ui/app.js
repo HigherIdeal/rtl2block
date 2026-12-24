@@ -263,16 +263,51 @@ function makeEdges(md, blocks, blockPorts, ownPorts, used) {
 const allNets = e => e.back ? [...new Set([...e.nets, ...e.back])] : e.nets;
 
 const DP = 9;                            // 간단히 보기에서 블록 안 포트 목록의 줄 간격
+// 긴 이름은 밑줄에서 두 줄로 나눈다. 블록이 좁아져 같은 화면에서 글자가 더 크게 보인다.
+function nameLines(n) {
+  if (n.length < 15) return [n];
+  let best = 0; for (let i = 3; i < n.length - 2; i++) if (n[i - 1] === '_' && Math.abs(i - n.length / 2) < Math.abs(best - n.length / 2)) best = i;
+  return best > n.length * .2 && best < n.length * .8 ? [n.slice(0, best), n.slice(best)] : [n];
+}
 function collapsedBox(b, vis, detail) {
   if (detail) {
+    // 블록 크기는 이름에 맞추고, 포트가 많으면 블록 대신 포트 글자를 줄인다. 확대하면 읽을 수 있다.
     const m = D.modules[b.mod], n = side => detail.filter(p => p.side === side), wid = l => Math.max(0, ...l.map(p => textW(portText(p), 5.5)));
-    return { w: Math.ceil(Math.max(130, textW(m.n, 17, true) + 18, textW(m.n, 14, true) + 52, wid(n('W')) + wid(n('E')) + 26)), h: HEAD + Math.max(24, Math.max(n('W').length, n('E').length) * DP + 4) + FOOT };
+    const t = nameLines(m.n), head = 34 + (t.length - 1) * 14, rows = Math.max(n('W').length, n('E').length), pw = wid(n('W')) + wid(n('E')), over = Math.max(...t.map(x => textW(x, 17, true))) + 20;
+    const w = Math.ceil(Math.max(124, over, Math.max(...t.map(x => textW(x, 14, true))) + 52, Math.min(190, pw + 26))), pf = Math.min(1, 108 / (rows * DP), (w - 22) / pw);
+    return { w, h: Math.ceil(head + Math.max(36, rows * DP * pf + 4) + FOOT), head, pf, title: t };
   }
   const m = D.modules[b.mod], L = vis.filter(p => p.side === 'W'), R = vis.filter(p => p.side === 'E');
   const lw = Math.max(0, ...L.map(p => textW(portText(p), 10))), rw = Math.max(0, ...R.map(p => textW(portText(p), 10)));
   return { w: Math.ceil(Math.max(120, textW(m.n, 14, true) + 46, lw + rw + 44)), h: HEAD + Math.max(1, L.length, R.length) * PH + FOOT };
 }
 
+// 살짝 어긋나 생긴 작은 계단은 선이 붙는 자리를 옮겨 곧게 편다.
+function straighten(lines, boxes) {
+  const free = (e, x0, x1, y) => lines.every(o => o === e || o.pts.every((q, i) => { if (!i) return true; const p = o.pts[i - 1]; return Math.abs(p[1] - q[1]) > .5 || Math.abs(p[1] - y) > 7 || Math.max(p[0], q[0]) < x0 || Math.min(p[0], q[0]) > x1; }));
+  for (const e of lines) {
+    const p = e.pts; if (p.length !== 4 || e.dots.length || Math.abs(p[1][0] - p[2][0]) > .5 || Math.abs(p[0][1] - p[3][1]) > 14) continue;
+    for (const [end, i, y] of [[e.b, 3, p[0][1]], [e.a, 0, p[3][1]]]) {
+      const b = end.b >= 0 && boxes[end.b]; if (!b?.detail || y < b.y + 6 || y > b.y + b.h - 6) continue;
+      if (!free(e, Math.min(p[0][0], p[3][0]), Math.max(p[0][0], p[3][0]), y)) continue;
+      e.pts = [[p[0][0], y], [p[3][0], y]]; e.bb = bounds(e.pts); break;
+    }
+  }
+}
+const LAYOUTS = [
+  { 'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX' },
+  { 'elk.layered.cycleBreaking.strategy': 'DEPTH_FIRST' },
+  { 'elk.layered.cycleBreaking.strategy': 'DEPTH_FIRST', 'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX' },
+];
+// 배치가 읽기 어려운 정도: 엇갈림, 꺾임, 선 길이, 화면에 맞췄을 때 작아지는 정도
+function tangle(g) {
+  if (g.tangle) return g.tangle;
+  const H = [], V = []; let len = 0, bend = 0, cross = 0;
+  g.edges.forEach((e, n) => { for (const s of e.sections) { const q = [s.startPoint, ...(s.bendPoints || []), s.endPoint]; bend += q.length - 2; for (let i = 1; i < q.length; i++) { const a = q[i - 1], b = q[i]; len += Math.abs(a.x - b.x) + Math.abs(a.y - b.y); (Math.abs(a.y - b.y) < .5 ? H : V).push([Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y), e.sources[0], e.targets[0]]); } } });
+  for (const h of H) for (const v of V) if (h[4] !== v[4] && h[5] !== v[5] && v[0] > h[0] && v[0] < h[2] && h[1] > v[1] && h[1] < v[3]) cross++;
+  const size = Math.max(g.width / 1.7, g.height, 300);
+  return g.tangle = (len / size + bend * .12 + cross * .35 + g.edges.length) * size;
+}
 async function layout(path, modId) {
   const sig = sigOf(path), hit = cache.get(path);
   if (hit && hit.sig === sig) return hit.layout;
@@ -309,7 +344,7 @@ async function layout(path, modId) {
     if (k.detail) size.h = Math.max(size.h, 10 + 10 * Math.max(...['W', 'E'].map(d => ends[i].filter(q => q[1] === d).length)));   // 선이 붙을 자리가 모자라지 않게
     const box = { b, i, ...size, inner: k.inner, detail: k.detail, ports: k.vis.map(p => ({ ...p, nc: !used.has(pid(i, p)) })) };
     if (k.detail) {
-      const c = { W: 0, E: 0 }; for (const p of k.detail) p.y = HEAD + c[p.side]++ * DP + 5;
+      const c = { W: 0, E: 0 }; for (const p of k.detail) p.y = size.head + (c[p.side]++ * DP + 5) * size.pf;
       for (const p of box.ports) p.y = size.h / 2;
     }
     const fixed = k.inner;
@@ -328,10 +363,10 @@ async function layout(path, modId) {
     layoutOptions: { 'elk.portConstraints': 'FIXED_SIDE', 'elk.layered.layering.layerConstraint': p.side === 'W' ? 'FIRST' : 'LAST' },
     ports: [{ id: '-1/' + p.key, width: 1, height: 1, layoutOptions: { 'elk.port.side': p.side === 'W' ? 'EAST' : 'WEST' } }],
   });
-  const run = () => elk.layout({
+  const run = (more = {}) => elk.layout({
     id: 'root', children: ch,
     edges: elkEdges,
-    layoutOptions: {
+    layoutOptions: { ...more,
       'elk.algorithm': 'layered', 'elk.direction': 'RIGHT', 'elk.edgeRouting': 'ORTHOGONAL', 'elk.separateConnectedComponents': 'false',
       'elk.spacing.nodeNode': '34', 'elk.layered.spacing.nodeNodeBetweenLayers': O.simple ? '64' : '46', 'elk.spacing.edgeEdge': O.simple ? '15' : '9', 'elk.layered.spacing.edgeEdgeBetweenLayers': O.simple ? '12' : '9',
       'elk.spacing.edgeNode': '16', 'elk.layered.spacing.edgeNodeBetweenLayers': '16', 'elk.layered.thoroughness': edges.length > 400 ? '2' : '7', 'elk.padding': '[top=0,left=0,bottom=0,right=0]',
@@ -341,6 +376,9 @@ async function layout(path, modId) {
   let g = { width: 0, height: 0, children: [], edges: [] };
   if (ch.length) {
     g = await run();
+    // 선이 덜 엇갈리고 화면에 크게 들어가는 배치를 고른다.
+    if (O.simple && edges.length > 2 && edges.length <= 120)
+      for (const v of LAYOUTS) { const c = await run(v); if (tangle(c) < tangle(g)) g = c; }
     const first = new Map(g.children.map(n => [n.id, n]));
     let again = false;
     for (const box of boxes) {
@@ -388,10 +426,11 @@ async function layout(path, modId) {
     const pts = []; for (const s of ge.sections) pts.push(s.startPoint, ...(s.bendPoints || []), s.endPoint);
     const xy = pts.map(q => [q.x + padX, q.y + padY]), e = edges[i];
     // 배치 엔진의 포트는 폭이 1이라 선이 테두리에서 1만큼 떨어진다. 화살촉 끝이 테두리에 닿게 맞춘다.
-    for (const [q, end] of [[xy[0], e.a], [xy.at(-1), e.b]]) { const b = end.b >= 0 && boxes[end.b]; if (b) q[0] = Math.abs(q[0] - b.x) < Math.abs(q[0] - b.x - b.w) ? b.x : b.x + b.w; }
+    for (const [q, end] of [[xy[0], e.a], [xy.at(-1), e.b]]) { const b = end.b >= 0 && boxes[end.b]; if (b) q[0] = Math.abs(q[0] - b.x) < Math.abs(q[0] - b.x - b.w) ? b.x : b.x + b.w; else if (end.b === -1) { const n = at.get('x' + end.p.key); q[0] = padX + (end.p.side === 'W' ? n.x + n.width : n.x); } }
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const [x, y] of xy) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
     return { ...e, pts: xy, bb: [x0, y0, x1, y1], dots: (ge.junctionPoints || []).map(q => [q.x + padX, q.y + padY]) };
   });
+  if (O.simple) straighten(lines, boxes);
   for (const p of ports) p.tip = lines.some(e => p.side === 'E' ? e.toB && e.b.b === -1 && e.b.p.key === p.key : e.toA && e.a.b === -1 && e.a.p.key === p.key);
   const lg = at.get('logic');
   // 다른 클럭 사이를 건너는 신호 (CDC 후보)
@@ -574,13 +613,13 @@ function split2(p, q) {
 }
 
 /* ---------- 화면 상태 ---------- */
-const cv = $('cv'), screen2d = cv.getContext('2d'); let ctx = screen2d, exporting = false;
+const cv = $('cv'), screen2d = cv.getContext('2d', { alpha: false }); let ctx = screen2d, exporting = false;
 let V = { x: 0, y: 0, k: 1 }, root = null, sel = null, hl = null, hits = [], dirty = false, hover = null;
 const draw = () => { if (!dirty) { dirty = true; requestAnimationFrame(() => { dirty = false; paint(); }); } };
 const smooth = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
 const lerp = (a, b, t) => a + (b - a) * t;
 // 학술 논문 도면처럼 흰 바탕에 검은 선. 색은 선택, 경고, 색 메뉴에서만 쓴다.
-const LIGHT = { bg: '#ffffff', box: '#ffffff', boxS: '#000000', black: '#e4e4e4', text: '#000000', dim: '#4a4a4a', wire: '#000000', bus: '#000000', clk: '#8a4b00', rst: '#8a1f3c', acc: '#1f4fd8', crit: '#c62828', ff: '#000000', cont: ['#ffffff', '#f1f1f1'] };
+const LIGHT = { bg: '#ffffff', box: '#ffffff', boxS: '#000000', black: '#e4e4e4', text: '#000000', dim: '#4a4a4a', wire: '#3c3c3c', bus: '#3c3c3c', clk: '#8a4b00', rst: '#8a1f3c', acc: '#1f4fd8', crit: '#c62828', ff: '#000000', cont: ['#ffffff', '#f1f1f1'] };
 const DARK = { bg: '#101010', box: '#1c1c1c', boxS: '#e8e8e8', black: '#3a3a3a', text: '#f2f2f2', dim: '#b8b8b8', wire: '#e0e0e0', bus: '#e0e0e0', clk: '#e7a14a', rst: '#ee8aa5', acc: '#7da6ff', crit: '#ff7b7b', ff: '#f2f2f2', cont: ['#101010', '#1a1a1a'] };
 let C = LIGHT;
 
@@ -598,16 +637,22 @@ function label(t, x, y, px, color, align = 'left', bold = false, alpha = 1, ital
   if (alpha <= 0.02) return;
   ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
   ctx.font = `${italic ? 'italic ' : ''}${bold ? '600 ' : ''}${Math.min(px, BIG)}px ${FONT}`;
-  if (px <= BIG) ctx.fillText(t, x, y);
+  if (px <= BIG) ctx.fillText(t, x, exporting ? y : Math.round(y * PX) / PX);
   else if (y > -px && y < VH + px) { ctx.save(); ctx.translate(x, y); ctx.scale(px / BIG, px / BIG); ctx.fillText(t, 0, 0); ctx.restore(); }
   ctx.globalAlpha = 1;
 }
 
-let VW = 0, VH = 0;
+let VW = 0, VH = 0, PX = 1;
+// 선 두께를 실제 픽셀의 정수배로, 위치를 픽셀 경계로 맞춘다.
+const pen = w => exporting ? w : Math.max(1, Math.round(w * PX)) / PX;
+const sn = (v, w) => { if (exporting) return v; const o = Math.round(w * PX) % 2 / 2; return (Math.round(v * PX - o) + o) / PX; };
 function paint() {
-  const dpr = devicePixelRatio || 1, r = cv.getBoundingClientRect();
-  VW = r.width; VH = r.height;
-  if (cv.width !== Math.round(VW * dpr) || cv.height !== Math.round(VH * dpr)) { cv.width = Math.round(VW * dpr); cv.height = Math.round(VH * dpr); }
+  // 화면 배율이 125%처럼 어중간하면 캔버스가 픽셀 중간에 걸려 전체가 흐려진다. 실제 픽셀에 정확히 맞춘다.
+  const dpr = PX = devicePixelRatio || 1, r = $('stage').getBoundingClientRect(), L = Math.ceil(r.left * dpr - .01), T = Math.ceil(r.top * dpr - .01);
+  const W = Math.max(1, Math.floor(r.right * dpr + .01) - L), H = Math.max(1, Math.floor(r.bottom * dpr + .01) - T), css = `left:${L / dpr - r.left}px;top:${T / dpr - r.top}px;width:${W / dpr}px;height:${H / dpr}px`;
+  if (cv.dataset.css !== css) { cv.dataset.css = css; cv.style.left = L / dpr - r.left + 'px'; cv.style.top = T / dpr - r.top + 'px'; cv.style.width = W / dpr + 'px'; cv.style.height = H / dpr + 'px'; }
+  VW = W / dpr; VH = H / dpr;
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = C.bg; ctx.fillRect(0, 0, VW, VH);
   hits = [];
@@ -615,7 +660,7 @@ function paint() {
 }
 // 크게 확대하면 화면 밖 좌표가 아주 커져 캔버스의 정밀도를 넘는다. 가로세로 선뿐이라 화면 밖에서 잘라도 그림은 같다.
 const cx = v => Math.max(-9999, Math.min(VW + 9999, v)), cy = v => Math.max(-9999, Math.min(VH + 9999, v));
-const box = (x, y, w, h) => [cx(x), cy(y), cx(x + w) - cx(x), cy(y + h) - cy(y)];
+const box = (x, y, w, h) => { const l = ctx.lineWidth, a = sn(cx(x), l), b = sn(cy(y), l); return [a, b, sn(cx(x + w), l) - a, sn(cy(y + h), l) - b]; };
 const G = () => Math.max(1, V.k);        // 1배보다 확대하면 여백도 글자와 같은 비율로 커진다
 const seen = (x, y, w, h) => x < VW && y < VH && x + w > 0 && y + h > 0;
 
@@ -642,7 +687,7 @@ function groupHit(p, path, x, y, w) {
 }
 
 // 선과 테두리, 화살촉은 확대 배율과 상관없이 화면에서 늘 같은 굵기다.
-const lineW = bus => bus ? 2.1 : 1.2;
+const lineW = bus => pen(bus ? 1.6 : .9);
 // 선의 마지막 점에 붙일 화살촉. 선이 화살촉을 뚫고 나오지 않도록 q의 끝점을 화살촉 뒤쪽으로 당긴다.
 function arrow(q, lw, inset) {
   const [ax, ay] = q.at(-2), [bx, by] = q.at(-1), dx = Math.sign(bx - ax), dy = dx ? 0 : Math.sign(by - ay);
@@ -658,7 +703,7 @@ function head([X, Y, dx, dy, len, half]) {
   ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(...at(len, half)); ctx.lineTo(...at(len * .8, 0)); ctx.lineTo(...at(len, -half)); ctx.fill();
 }
 // 버스 비트 수를 적을 자리. 블록, 다른 선, 다른 라벨과 겹치지 않는 곳을 고르고 없으면 적지 않는다.
-function busLabels(L) {
+function busLabels(L, z) {   // z: 축소했을 때 글자가 선보다 상대적으로 커지는 비율
   const segs = [], put = [], many = L.lines.length > 400;
   L.lines.forEach((e, n) => { for (let i = 1; i < e.pts.length; i++) { const [a, b] = e.pts[i - 1], [c, d] = e.pts[i]; segs.push([Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d), n]); } });
   const cross = (r, q, m) => r[0] < q[2] + m && r[2] > q[0] - m && r[1] < q[3] + m && r[3] > q[1] - m;
@@ -668,12 +713,12 @@ function busLabels(L) {
   for (const e of L.lines) for (const [on, p, q] of [[e.toB, e.pts.at(-1), e.pts.at(-2)], [e.toA, e.pts[0], e.pts[1]]]) if (on) { const x = p[0] - Math.sign(p[0] - q[0]) * 13; put.push([Math.min(x, p[0]), p[1] - 4, Math.max(x, p[0]), p[1] + 4]); }
   L.lines.forEach((e, n) => {
     if (e.bits < 2) return;
-    const t = full(e.bits), tw = textW(t, 10);
+    const t = full(e.bits), tw = textW(t, 10) * z;
     const mine = segs.filter(q => q[4] === n && q[2] - q[0] + q[3] - q[1] > 22).sort((p, q) => (q[2] - q[0]) - (p[2] - p[0]) || (q[3] - q[1]) - (p[3] - p[1]));
     for (const q of mine) for (const f of [.5, .35, .65, .2, .8]) {
       const side = q[2] - q[0] < 1, x = lerp(q[0], q[2], f), y = lerp(q[1], q[3], f);
       if (!side && tw + 16 > q[2] - q[0]) continue;
-      const slash = [x - 3, y - 5, x + 3, y + 5], text = side ? [x + 6, y - 5, x + 8 + tw, y + 5] : [x + 4, y - 12, x + 6 + tw, y - 2];
+      const slash = [x - 3, y - 5, x + 3, y + 5], text = side ? [x + 6, y - 5 * z, x + 8 + tw, y + 5 * z] : [x + 4, y - 2 - 10 * z, x + 6 + tw, y - 2];
       const hit = r => boxes.some(b => cross(r, b, 1)) || put.some(b => cross(r, b, 2));
       if (hit(slash) || hit(text) || !many && segs.some(o => o[4] !== n && (cross(slash, o, 0) || cross(text, o, 0)))) continue;
       put.push(slash, text); out.push({ x, y, t, side, n });
@@ -695,32 +740,34 @@ function container(L, x, y, depth, info) {
   if (w < 150 && depth) return solid({ b: info, w: L.w, h: L.h, ports: [], inner: L }, x, y);
   const m = D.modules[L.mod], on = sel && sel.path === L.path;
   const back = O.color === 'type' && depth && m.ty ? pale(KIND()[m.ty]) : C.cont[depth % 2], g = G();
-  ctx.fillStyle = back; ctx.fillRect(...box(x, y, w, h));
-  ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 : depth ? 1.2 : 2; ctx.strokeRect(...box(x, y, w, h));
+  ctx.lineWidth = pen(on ? 2.5 : depth ? 1 : 2); ctx.fillStyle = back; ctx.fillRect(...box(x, y, w, h));
+  ctx.strokeStyle = on ? C.acc : C.boxS; ctx.strokeRect(...box(x, y, w, h));
   hits.push({ x, y, w, h, node: { path: L.path, mod: L.mod }, bg: true });
 
   if (drag?.mv?.L === L) dots(x, y, w, h);
   const pa = smooth(4.5, 8.5, 10 * k), net = hl && hl.get(L.path);
   const strong = [];
   const mine = q => sel && q.b >= 0 && L.boxes[q.b].b.path === sel.path;
+  // 마우스를 올린 블록이나 선에 이어진 것만 진하게 남긴다.
+  const near = e => hover && (hover === e || hover.L === L && (e.a.b === hover.i || e.b.b === hover.i)), dimmed = !drag && L.lines.some(near);
   const wire = (e, lit) => {
     const cdc = O.color === 'clk' && e.cdc.length;
     const col = lit ? C.acc : cdc ? C.crit : e.role === 'c' ? C.clk : e.role === 'r' ? C.rst : e.bits > 1 ? C.bus : C.wire;
-    ctx.strokeStyle = col; ctx.globalAlpha = lit ? 1 : hl ? .18 : lerp(.55, 1, smooth(.15, .5, k));
-    const lw = lineW(e.bits > 1) + (lit ? .8 : 0), inset = O.simple ? 0 : 2 * k * pa, q = e.pts.map(([a, b]) => [x + a * k, y + b * k]);
+    ctx.strokeStyle = col; ctx.globalAlpha = lit ? 1 : hl || dimmed ? .2 : 1;
+    const lw = pen((e.bits > 1 ? 1.6 : .9) + (lit ? .9 : 0)), inset = O.simple ? 0 : 2 * k * pa, q = e.pts.map(([a, b]) => [sn(x + a * k, lw), sn(y + b * k, lw)]);
     ctx.lineWidth = lw;
     const heads = [];
     if (k > .25) { if (e.toB && e.b.b !== -1) heads.push(arrow(q, lw, inset)); if (e.toA && e.a.b !== -1) { q.reverse(); heads.push(arrow(q, lw, inset)); } }
     if (cdc) ctx.setLineDash([7, 4]);
     ctx.beginPath(); q.forEach(([a, b], i) => i ? ctx.lineTo(cx(a), cy(b)) : ctx.moveTo(cx(a), cy(b))); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = col; heads.forEach(head);
-    if (k > .4) for (const [a, b] of e.dots) if (seen(x + a * k - 9, y + b * k - 9, 18, 18)) { ctx.beginPath(); ctx.arc(x + a * k, y + b * k, lw * .7 + 1.3, 0, 7); ctx.fill(); }
+    if (k > .4) for (const [a, b] of e.dots) if (seen(x + a * k - 9, y + b * k - 9, 18, 18)) { ctx.beginPath(); ctx.arc(sn(x + a * k, lw), sn(y + b * k, lw), lw * .7 + 1.4, 0, 7); ctx.fill(); }
     ctx.globalAlpha = 1;
   };
   for (const e of L.lines) {
     const [a, b, c, d] = e.bb;
     if (!seen(x + a * k - 3, y + b * k - 3, (c - a) * k + 6, (d - b) * k + 6)) continue;
-    if (net ? e.all.some(n => net.has(n)) : mine(e.a) || mine(e.b)) strong.push(e); else wire(e, false);
+    if (net ? e.all.some(n => net.has(n)) : mine(e.a) || mine(e.b) || !drag && near(e)) strong.push(e); else wire(e, false);
     hits.push({ edge: e, x: x + a * k - 5, y: y + b * k - 5, w: (c - a) * k + 10, h: (d - b) * k + 10, ox: x, oy: y, L });
   }
   strong.forEach(e => wire(e, true));
@@ -732,16 +779,16 @@ function container(L, x, y, depth, info) {
       const ex = x + (west ? p.lx + p.lw : p.lx) * k;
       const lit = net && p.m.some(i => net.has(L.md.ports[i].net));
       ctx.strokeStyle = lit ? C.acc : p.role === 'c' ? C.clk : p.role === 'r' ? C.rst : p.w > 1 ? C.bus : C.wire;
-      ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.55, 1, smooth(.15, .5, k)); ctx.lineWidth = lineW(p.w > 1) + (lit ? .8 : 0);
-      const q = [[ex, py], [bx, py]], hd = p.tip && k > .25 && arrow(q, ctx.lineWidth, 0);
+      ctx.globalAlpha = lit ? 1 : hl || dimmed ? .2 : 1; ctx.lineWidth = pen((p.w > 1 || p.bundle ? 1.6 : .9) + (lit ? .9 : 0));
+      const Y = sn(py, ctx.lineWidth), q = [[ex, Y], [bx, Y]], hd = p.tip && k > .25 && arrow(q, ctx.lineWidth, 0);
       ctx.beginPath(); ctx.moveTo(cx(q[0][0]), cy(q[0][1])); ctx.lineTo(cx(q[1][0]), cy(q[1][1])); ctx.stroke();
       if (hd) { ctx.fillStyle = ctx.strokeStyle; head(hd); }
       ctx.globalAlpha = 1;
     }
     if (!p.bundle) portMark(p, bx, py, west, pa);
-    const tx = west ? x + (p.lx != null ? p.lx + 6 : 8) * k : p.lx != null ? x + (p.lx + p.lw - 6) * k : bx - 8 * k, tw = textW(portText(p), 10) * k;
-    if (pa > .02) { ctx.globalAlpha = Math.min(1, pa * 6); ctx.fillStyle = back; ctx.fillRect(west ? tx - 2 : tx - tw - 2, py - 6 * k, tw + 4, 12 * k); ctx.globalAlpha = 1; }
-    label(portText(p), tx, py, 10 * k, p.closed ? C.acc : p.nc ? C.dim : C.text, west ? 'left' : 'right', false, pa);
+    const tx = west ? x + (p.lx != null ? p.lx + 6 : 8) * k : p.lx != null ? x + (p.lx + p.lw - 6) * k : bx - 8 * k, tpx = p.bundle && !exporting ? Math.max(10 * k, 11) : 10 * k, pl = p.bundle ? +(k > .45) : pa, tw = textW(portText(p), tpx);
+    if (pl > .02) { ctx.globalAlpha = Math.min(1, pl * 6); ctx.fillStyle = back; ctx.fillRect(west ? tx - 3 : tx - tw - 3, py - tpx * .6, tw + 6, tpx * 1.2); ctx.globalAlpha = 1; }
+    label(portText(p), tx, py, tpx, p.closed ? C.acc : p.nc ? C.dim : C.text, west ? 'left' : 'right', false, pl);
     groupHit(p, L.path, west ? tx : tx - tw, py, tw);
   }
   if (L.logic) {
@@ -754,14 +801,16 @@ function container(L, x, y, depth, info) {
     if (b.inner) container(b.inner, bx, by, depth + 1, b.b); else solid(b, bx, by);
   }
   // 버스 폭 라벨
-  const la = smooth(5.5, 7, 9 * k);
-  if (la > .02) for (const { x: lx, y: ly, t, side } of L.labs ||= busLabels(L)) {
+  const la = k > .62 ? 1 : 0, lp = exporting ? 10 * k : Math.max(10 * k, 10.5);
+  const z = Math.max(1, Math.ceil(lp / k / 10 * 5 - .01) / 5);
+  if (la && (!L.labs || L.labZ !== z)) { L.labs = busLabels(L, z); L.labZ = z; }
+  if (la) for (const { x: lx, y: ly, t, side } of L.labs) {
     // 논문 도면의 버스 표기: 선을 가로지르는 사선과 그 옆의 비트 수
     const px = x + lx * k, py = y + ly * k;
     if (!seen(px - 60 * g, py - 20 * g, 120 * g, 40 * g)) continue;
-    ctx.globalAlpha = la; ctx.strokeStyle = C.wire; ctx.lineWidth = 1.2;
+    ctx.globalAlpha = la; ctx.strokeStyle = C.wire; ctx.lineWidth = pen(1);
     ctx.beginPath(); ctx.moveTo(px - 3 * k, py + 5 * k); ctx.lineTo(px + 3 * k, py - 5 * k); ctx.stroke(); ctx.globalAlpha = 1;
-    label(t, px + (side ? 7 : 5) * k, py - (side ? 0 : 7) * k, 10 * k, C.text, 'left', false, la);
+    label(t, px + (side ? 7 : 5) * k, py - (side ? 0 : 2 * k + lp * .5), lp, C.text, 'left', false, la);
   }
   // 제목: 화면에서 너무 작아지지 않게 하고, 위쪽이 화면 밖이면 따라 내려온다.
   const pin = y + HEAD * k < (depth + 1) * 27, tp = fitText(m.n + (depth ? '   ' + info.name : ''), pin ? Math.min(w, VW) - 46 : w - 46 * g, pin ? 14 : Math.max(11, 15 * k), 9, true);
@@ -787,7 +836,7 @@ function solid(o, x, y) {
   const m = D.modules[b.mod], on = sel && sel.path === b.path, black = m.k === 'b';
   const frame = (dx, dy) => { const q = box(x + dx, y + dy, w, h); ctx.fillRect(...q); ctx.strokeRect(...q); }, g = G();
   const heat = O.color === 'ff' && heatFill(ffOf(b)), ink = heat ? heat.ink : C.text, dim = heat ? heat.ink : C.dim, link = heat ? heat.ink : C.acc;
-  ctx.fillStyle = heat ? heat.fill : O.color === 'type' && m.ty ? KIND()[m.ty] : black ? C.black : C.box; ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 : 1.2;
+  ctx.fillStyle = heat ? heat.fill : O.color === 'type' && m.ty ? KIND()[m.ty] : black ? C.black : C.box; ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = pen(on ? 2.5 : 1);
   if (black) ctx.setLineDash([5, 3]);
   if (b.stack) { const d = Math.max(5 * k, Math.min(5, 5 * k + 1)); frame(d * 2, d * 2); frame(d, d); }
   frame(0, 0); ctx.setLineDash([]);
@@ -798,14 +847,14 @@ function solid(o, x, y) {
     if (sum) { ctx.globalAlpha = .13; ctx.fillStyle = domColor(dm[0][0]); ctx.fillRect(...box(x + 1, y + 1, w - 2, h - 2)); ctx.globalAlpha = 1; }
     for (const [n, v] of dm) { const hh = (h - 2) * v / sum; ctx.fillStyle = domColor(n); ctx.fillRect(...box(x + 1, yy, bw, Math.max(1, hh - (hh > 6 ? 1 : 0)))); yy += hh; }
   }
-  const pa = o.ports.length ? smooth(4.5, 8.5, 10 * k) : 0, ma = smooth(3.2, 5.5, 10 * k) * (o.inner ? 0 : 1);
+  const pa = o.ports.length ? smooth(4.5, 8.5, 10 * k) : 0, pf = 5.5 * k * (o.pf || 1);
   if (o.detail) {
     // 간단히 보기: 충분히 확대했을 때만 포트 이름이 서서히 나타난다.
-    const da = exporting ? 0 : smooth(6.5, 9, 5.5 * k);
+    const da = exporting ? 0 : smooth(6.5, 8.5, pf);
     if (da > .02) for (const p of o.detail) {
       const west = p.side === 'W', px = west ? x + 5 * k : x + w - 5 * k, py = y + p.y * k;
-      label(portText(p), px, py, 5.5 * k, p.closed ? link : ink, west ? 'left' : 'right', false, da);
-      if (p.group && da > .5) hits.push({ x: west ? px : px - w / 2, y: py - 4 * k, w: w / 2 - 5 * k, h: 8 * k, cursor: 'pointer', act: () => toggle(S.groups, b.path + SEP + SEP + p.group, b.path) });
+      label(portText(p), px, py, pf, p.closed ? link : ink, west ? 'left' : 'right', false, da);
+      if (p.group && da > .5) hits.push({ x: west ? px : px - w / 2, y: py - pf * .75, w: w / 2 - 5 * k, h: pf * 1.5, cursor: 'pointer', act: () => toggle(S.groups, b.path + SEP + SEP + p.group, b.path) });
     }
   } else if (!o.inner) for (const p of o.ports) {
     const west = p.side === 'W', px = west ? x : x + w, py = y + p.y * k;
@@ -813,30 +862,46 @@ function solid(o, x, y) {
     label(portText(p), west ? px + 8 * k : px - 8 * k, py, 10 * k, p.closed ? link : p.nc ? dim : ink, west ? 'left' : 'right', false, pa);
     groupHit(p, b.path, west ? px : px - w / 2, py, w / 2);
   }
-  const btn = (D.modules[b.mod].kids.length > 0 || b.stack) && w > 64 && h > 26, bs = Math.max(13, 15 * k);
+  let btn = (D.modules[b.mod].kids.length > 0 || b.stack) && w > 64 && h > 26, bs = Math.max(13, 15 * k);
   // 모듈명과 인스턴스명은 블록 가운데에 두고, 포트 이름이 나타나면 위쪽 머리글 자리로 올라간다.
-  const lift = o.detail ? (exporting ? 0 : smooth(5, 6.5, 5.5 * k)) : ma, big = o.detail ? lerp(17, 14, lift) : 14;
-  const tp = w > 24 && fitText(m.n, w - 10 * g - Math.max(btn && !exporting ? bs * 2 + 8 * g : 0, m.ty ? 2 * textW(TAG[m.ty], 9 * k, true) + 14 * k : 0) * lift, Math.max(11, big * k), 7, true);
-  const over = b.insts?.[0].o, pv = over && over.map(n => `${n}=${(m.p.find(q => q[0] === n) || [0, '?'])[1]}`).join(', ');
-  const sub = ma > .02 && fitText((b.stack ? `×${b.stack}  ` : '') + b.name + (pv ? ` (${pv})` : ''), w - 16 * k, 11 * k, 10 * k);
-  let mid = y + h / 2 - (sub ? 8 * k * ma : 0);
-  if (tp && btn && w - textW(tp.t, tp.px, true) < 2 * bs + 14 * g) mid = Math.max(mid, Math.min(y + bs + 5 * g + tp.px * .4, y + h - (sub ? 32 : 20) * k));   // 이름이 버튼 아래로 지나가게
-  if (tp && h > tp.px) label(tp.t, x + w / 2, lerp(mid, y + 12 * k, lift), tp.px, ink, 'center', true);
-  if (ma > .02) {
-    if (sub) label(sub.t, x + w / 2, lerp(mid + 17 * k, y + 26 * k, lift), sub.px, dim, 'center', false, ma, true);
-    // 종류 표시와 하위에 든 개수
-    if (m.ty) {
-      const q = 9 * k, tw = textW(TAG[m.ty], q, true);
-      label(TAG[m.ty], x + 7 * k, y + 9 * k, q, m.ty === 'fsm' ? link : ink, 'left', true, ma);
-      if (m.ty === 'fsm') hits.push({ x: x + 3 * k, y: y + 2 * k, w: tw + 8 * k, h: 14 * k, cursor: 'pointer', tip: 'Show the state diagram', act: () => fsmDialog(b.mod) });
+  // 축소해도 글자는 읽을 수 있는 크기를 지키고, 자리가 모자라면 덜 중요한 것부터 뺀다.
+  const lift = o.detail ? (exporting ? 0 : smooth(5, 6.5, pf)) : o.inner ? 0 : smooth(3.2, 5.5, 10 * k), least = v => exporting ? 0 : v;
+  let T = o.title || [m.n], px = Math.max((o.detail ? lerp(17, 14, lift) : 14) * k, least(14));
+  const room = w - 10 * g - (btn && !exporting ? (bs * 2 + 8 * g) * lift : 0), wide = () => Math.max(...T.map(t => textW(t, px, true)));
+  if (T.length > 1 && (h < px * 2.6 || textW(m.n, px, true) < room * (1 - lift))) T = [m.n];
+  if (wide() > room) px = Math.max(least(8), px * room / wide());
+  if (T.length > 1 && (wide() > room || h < px * 2.4)) { T = [T[1]]; px = Math.min(Math.max(17 * k, least(12)), Math.max(least(8), px * room / wide())); }   // 좁으면 구분되는 뒷부분만
+  if (T.length === 1 && wide() > room) { const f = fitText(T[0], room, px, px, true); T = f && w > 24 ? [f.t] : []; }
+  px = Math.min(px, (h - 4) / (T.length * 1.12 || 1));
+  if (px < 6 || wide() > w) T = [];
+  if (T.length && !o.inner) {
+    const n = T.length, nh = n * px * 1.12, fp = Math.max(10 * k, least(11)), sp = Math.max(11 * k, least(11)), ip = Math.max(9.5 * k, least(10.5)), foot = m.tff || m.ti || black;
+    const over = b.insts?.[0].o, pv = over && over.map(q => `${q}=${(m.p.find(z => z[0] === q) || [0, '?'])[1]}`).join(', ');
+    // 윗줄에는 종류 표시와 + 단추가 놓인다. 이름이 단추에 걸리면 그 아래로 내리고, 그럴 자리도 없으면 단추를 뺀다.
+    const clash = btn && lift < 1 && w - textW(T[0], px, true) < 2 * bs + 10 * g, row = clash ? bs + 5 * g : 0;
+    if (clash && h - row < nh) btn = false;
+    let left = h - nh - 6 * k - (btn ? row : 0);
+    const sub = left > sp * 1.3 && fitText((b.stack ? `×${b.stack}  ` : '') + b.name + (pv ? ` (${pv})` : ''), w - 12 * k, sp, sp); if (sub) left -= sp * 1.3;
+    const low = foot && left > fp * 1.5; if (low) left -= fp * 1.5;
+    const text = inside(m), has = text && lift < .2 && left > ip * 1.4 && fitText(text, w - 12 * k, ip, ip); if (has) left -= ip * 1.4;
+    const tag = m.ty && Math.max(9 * k, least(10)), tw = tag && textW(TAG[m.ty], tag, true);
+    const block = nh + (sub ? sp * 1.3 : 0) + (has ? ip * 1.4 : 0); let top = y + (h - (low ? fp * 1.3 : 0) - block) / 2;
+    const head = tag && lift < .5 && (row && btn || left > tag * 1.2);   // 종류 표시가 들어갈 윗줄
+    if (head) top = Math.max(top, Math.min(y + tag * 1.5, y + h - (low ? fp * 1.5 : 0) - block));
+    if (clash && btn) top = Math.max(top, y + row);
+    T.forEach((t, i) => label(t, x + w / 2, lerp(top + (i + .55) * px * 1.12, y + (12 + i * 14.5) * k, lift), px, ink, 'center', true));
+    if (sub) label(sub.t, x + w / 2, lerp(top + nh + sp * .7, y + (12 + n * 14.5) * k, lift), sp, dim, 'center', false, 1, true);
+    if (has) label(has.t, x + w / 2, top + nh + (sub ? sp * 1.3 : 0) + ip * .75, ip, dim, 'center');
+    if (tag && (head || lift > .5)) {
+      label(TAG[m.ty], x + 6 * k, y + tag * .8 + 1.5 * k, tag, m.ty === 'fsm' ? link : ink, 'left', true);
+      if (m.ty === 'fsm') hits.push({ x: x + 2 * k, y, w: tw + 8 * k, h: tag * 1.6, cursor: 'pointer', tip: 'Show the state diagram', act: () => fsmDialog(b.mod) });
     }
-    const has = inside(m), low = ma * (1 - lift);
-    if (has && low > .02 && h > 74 * k) { const t = fitText(has, w - 16 * k, 9.5 * k, 8 * k); if (t) label(t.t, x + w / 2, mid + 33 * k, t.px, dim, 'center', false, low); }
-    if (badFiles.has(m.file)) label('Syntax error', x + w / 2, y + h - 9 * k, 9 * k, heat ? ink : C.crit, 'center', true, ma);
-    if (m.tff) label(`FF ${fmt(ffOf(b))}b`, x + 8 * k, y + h - 9 * k, 10 * k, heat ? ink : C.ff, 'left', false, ma);
-    if (m.ti) label(`${fmt(m.ti)} inst.`, x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
-    if (black) label('Undefined', x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
-  }
+    if (low) {
+      const fy = y + h - fp * .85, bad = badFiles.has(m.file), l = m.tff ? `FF ${fmt(ffOf(b))}b` : '', q = black ? 'Undefined' : bad ? 'Syntax error' : m.ti ? `${fmt(m.ti)} inst.` : '', lw = l ? textW(l, fp) + 8 * k : 0;
+      if (l) label(l, x + 7 * k, fy, fp, heat ? ink : C.ff);
+      if (q && lw + textW(q, fp) + 14 * k < w) label(q, x + w - 7 * k, fy, fp, bad && !black && !heat ? C.crit : dim, 'right');
+    }
+  } else T.forEach((t, i) => label(t, x + w / 2, y + h / 2 + (i - (T.length - 1) / 2) * px * 1.12, px, ink, 'center', true));
   if (btn) toggleButton(x + w - bs / 2 - 4 * g, y + bs / 2 + 4 * g, bs, !o.inner, () => b.stack ? toggle(S.unstacked, b.path, b.path.slice(0, b.path.lastIndexOf(SEP))) : toggle(S.open, b.path, b.path));
 }
 
@@ -856,14 +921,14 @@ async function relayout() {
 }
 // 경로의 절대 좌표
 function locate(path) {
-  let L = root, x = 0, y = 0;
+  let L = root, x = 0, y = 0, d = 0;   // d: 위에 고정되는 상위 제목의 수
   if (!L) return null;
   if (path === L.path) return { x, y, w: L.w, h: L.h };
   for (;;) {
     const b = L.boxes.find(b => path === b.b.path || path.startsWith(b.b.path + SEP));
     if (!b) return null;
-    x += b.x; y += b.y;
-    if (b.b.path === path) return { x, y, w: b.w, h: b.h };
+    x += b.x; y += b.y; d++;
+    if (b.b.path === path) return { x, y, w: b.w, h: b.h, d };
     if (!b.inner) return null;
     L = b.inner;
   }
@@ -880,8 +945,8 @@ const toggle = (set, key, anchor) => busy('Laying out…', async () => {
 let anim = 0;
 function zoomTo(r, max = 1.6) {
   if (!r) return;
-  if (!VW) paint();
-  const k = Math.min(max, VW / (r.w + 60), VH / (r.h + 60)), to = { k, x: VW / 2 - (r.x + r.w / 2) * k, y: VH / 2 - (r.y + r.h / 2) * k }, from = { ...V }, t0 = performance.now(), id = ++anim;
+  paint();   // 범례나 옆 패널이 막 바뀌었을 수 있으니 화면 크기를 다시 잰다
+  const top = (r.d || 0) * 27, k = Math.min(max, VW / (r.w + 60), (VH - top) / (r.h + 40)), to = { k, x: VW / 2 - (r.x + r.w / 2) * k, y: top + (VH - top) / 2 - (r.y + r.h / 2) * k }, from = { ...V }, t0 = performance.now(), id = ++anim;
   const f = t => { if (id !== anim) return; const s = smooth(0, 1, (t - t0) / 260); V = { k: lerp(from.k, to.k, s), x: lerp(from.x, to.x, s), y: lerp(from.y, to.y, s) }; paint(); if (s < 1) requestAnimationFrame(f); };
   requestAnimationFrame(f);
 }
@@ -978,6 +1043,9 @@ cv.addEventListener('pointermove', e => {
     draw(); return;
   }
   const h = hitAt(e.offsetX, e.offsetY), tip = $('tip');
+  let hv = h?.edge || null;
+  if (h?.node && !h.bg) { const at = h.node.path.lastIndexOf(SEP), L = cache.get(nodes.get(h.node.path)?.parent)?.layout; if (L && at > 0) hv = { L, i: L.boxes.findIndex(b => b.b.path === h.node.path) }; }
+  if (hv?.i !== hover?.i || hv?.L !== hover?.L || (hv?.pts || null) !== (hover?.pts || null)) { hover = hv; draw(); }
   cv.style.cursor = h?.grip ? 'move' : h && (h.act || h.edge || (h.node && !h.bg)) ? 'pointer' : 'grab';
   let t = '';
   if (h?.edge) t = h.edge.all.slice(0, 8).map(n => { const q = h.L.md.nets[n]; return q[0] + (q[1] > 1 ? ` [${q[1]}b]` : ''); }).join('\n') + (h.edge.all.length > 8 ? `\n+${h.edge.all.length - 8} more` : '') + (h.edge.cdc.length ? `\nCDC candidates: ${h.edge.cdc.length}` : '');
@@ -998,7 +1066,7 @@ cv.addEventListener('pointerup', e => {
 });
 const cancelDrag = () => { if (drag?.mv) endMove(drag.mv); drag = null; draw(); };
 cv.addEventListener('pointercancel', cancelDrag);
-cv.addEventListener('pointerleave', () => { $('tip').hidden = true; });
+cv.addEventListener('pointerleave', () => { $('tip').hidden = true; if (hover) { hover = null; draw(); } });
 cv.addEventListener('dblclick', e => { const h = hitAt(e.offsetX, e.offsetY); if (h?.node) zoomTo(locate(h.node.path)); });
 cv.addEventListener('wheel', e => {
   e.preventDefault(); if (drag) return; anim++;

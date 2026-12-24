@@ -16,7 +16,7 @@ main{flex:1;display:flex;min-height:0}
 #tree .a{width:16px;text-align:center;color:var(--dim);flex:none}
 .dim{color:var(--dim)}
 #stage{flex:1;position:relative;min-width:0;overflow:hidden}
-canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+canvas{position:absolute;touch-action:none}
 #busy{position:absolute;left:50%;top:12px;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);border-radius:2px;padding:5px 14px}
 #tip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:2px;padding:4px 8px;max-width:420px;white-space:pre-line;overflow-wrap:anywhere}
 #side{width:320px;overflow:auto;background:var(--panel);border-left:1px solid var(--line);padding:10px 14px}
@@ -34,9 +34,9 @@ dialog::backdrop{background:#0006}#dlgTable{width:min(1100px,94vw)}h2{margin:0 0
 #dirs{height:260px;overflow:auto;border:1px solid var(--line);border-radius:2px;margin:8px 0}#dirs div{padding:3px 10px;cursor:pointer}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}.grid label{display:grid;gap:3px}.grid .chk{display:flex;align-items:center}textarea{min-height:52px;resize:vertical}
 .err{color:#d43b3b;margin:6px 0 0;white-space:pre-line}#tbl{overflow:auto;max-height:70vh}
-#legend{position:absolute;left:12px;bottom:12px;background:var(--panel);border:1px solid var(--line);border-radius:2px;padding:8px 12px;max-width:340px}
+#legend{display:flex;flex-wrap:wrap;gap:2px 20px;align-items:center;background:var(--panel);border-top:1px solid var(--line);padding:4px 12px;font-size:13px}#legend .ramp{width:200px}#legend .ends{gap:8px}#legend .ends:before{content:none}
 .ramp{display:flex;margin:6px 0 2px}.ramp i{flex:1;height:10px;min-width:18px}.ends{display:flex;justify-content:space-between}
-.key{display:flex;gap:7px;align-items:center;overflow-wrap:anywhere}.key i{width:11px;height:11px;border-radius:2px;flex:none}.key span:nth-child(2){flex:1}.key i.cdc{height:0;border-top:2px dashed #dc3c3d;border-radius:0}
+.key{display:flex;gap:7px;align-items:center;overflow-wrap:anywhere}.key i{width:11px;height:11px;border-radius:2px;flex:none}.key i.cdc{height:0;border-top:2px dashed #dc3c3d;border-radius:0}
 .tag{font-size:11px;border:1px solid var(--line);border-radius:4px;padding:0 4px;margin-right:6px;color:var(--dim)}
 tr.pick{cursor:pointer}tr.pick:hover,tr.on{background:var(--hover)}td{white-space:pre-line}#viewList{display:grid;gap:4px;max-height:50vh;overflow:auto}
 header{flex-wrap:wrap}#search{width:210px}#topSel{max-width:190px}
@@ -46,3 +46,4 @@ td.r{white-space:nowrap}
 #fsmView .on .l{stroke:#1f4fd8;stroke-width:2.2}#fsmView .on .h,#fsmView .on text{fill:#1f4fd8}.key i.edge{border:1px solid var(--text)}.key i.dash{border-style:dashed}
 #fsmView:focus{outline:none}#fsmTable td{overflow-wrap:normal}#fsmTable td:nth-child(4){overflow-wrap:anywhere}
 #fsmView path,#fsmView rect,#fsmView circle{vector-effect:non-scaling-stroke}
+@media(max-width:1500px){header{gap:4px;padding:5px 8px}header button,header select,header summary,header input{padding:3px 7px;font-size:13px}header #search{width:150px}}
