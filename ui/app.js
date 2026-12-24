@@ -185,7 +185,8 @@ function legend() {
 /* ---------- 배치 ---------- */
 const HEAD = 34, FOOT = 18, PH = 17, elk = new ELK({ workerUrl: '/elk-worker.js' });
 const mctx = document.createElement('canvas').getContext('2d');
-const FONT = '"Segoe UI","Malgun Gothic","Noto Sans CJK KR","DejaVu Sans",sans-serif';
+// Times New Roman이 없는 RHEL에서는 글자 폭이 같은 Liberation Serif가 대신 쓰인다. 한글은 뒤쪽 글꼴로 나온다.
+const FONT = '"Times New Roman","Liberation Serif","Nimbus Roman","Malgun Gothic","Noto Sans CJK KR",serif';
 const textW = (t, px, bold) => { mctx.font = `${bold ? '600 ' : ''}${px}px ${FONT}`; return mctx.measureText(t).width; };
 const cache = new Map();                // 경로 -> { sig, layout }
 const nodes = new Map();                // 경로 -> { mod, inst, parent } (강조 추적과 검색용)
@@ -252,7 +253,7 @@ const DP = 9;                            // 간단히 보기에서 블록 안 �
 function collapsedBox(b, vis, detail) {
   if (detail) {
     const m = D.modules[b.mod], n = side => detail.filter(p => p.side === side), wid = l => Math.max(0, ...l.map(p => textW(portText(p), 5.5)));
-    return { w: Math.ceil(Math.max(130, textW(m.n, 14, true) + 46, wid(n('W')) + wid(n('E')) + 26)), h: HEAD + Math.max(24, Math.max(n('W').length, n('E').length) * DP + 4) + FOOT };
+    return { w: Math.ceil(Math.max(130, textW(m.n, 17, true) + 18, textW(m.n, 14, true) + 52, wid(n('W')) + wid(n('E')) + 26)), h: HEAD + Math.max(24, Math.max(n('W').length, n('E').length) * DP + 4) + FOOT };
   }
   const m = D.modules[b.mod], L = vis.filter(p => p.side === 'W'), R = vis.filter(p => p.side === 'E');
   const lw = Math.max(0, ...L.map(p => textW(portText(p), 10))), rw = Math.max(0, ...R.map(p => textW(portText(p), 10)));
@@ -312,7 +313,7 @@ async function layout(path, modId) {
     edges: elkEdges,
     layoutOptions: {
       'elk.algorithm': 'layered', 'elk.direction': 'RIGHT', 'elk.edgeRouting': 'ORTHOGONAL', 'elk.separateConnectedComponents': 'false',
-      'elk.spacing.nodeNode': '34', 'elk.layered.spacing.nodeNodeBetweenLayers': '46', 'elk.spacing.edgeEdge': '9', 'elk.layered.spacing.edgeEdgeBetweenLayers': '9',
+      'elk.spacing.nodeNode': '34', 'elk.layered.spacing.nodeNodeBetweenLayers': '46', 'elk.spacing.edgeEdge': O.simple ? '15' : '9', 'elk.layered.spacing.edgeEdgeBetweenLayers': O.simple ? '12' : '9',
       'elk.spacing.edgeNode': '16', 'elk.layered.spacing.edgeNodeBetweenLayers': '16', 'elk.layered.thoroughness': edges.length > 400 ? '2' : '7', 'elk.padding': '[top=0,left=0,bottom=0,right=0]',
     },
   });
@@ -385,8 +386,9 @@ let V = { x: 0, y: 0, k: 1 }, root = null, sel = null, hl = null, hits = [], dir
 const draw = () => { if (!dirty) { dirty = true; requestAnimationFrame(() => { dirty = false; paint(); }); } };
 const smooth = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
 const lerp = (a, b, t) => a + (b - a) * t;
-const LIGHT = { bg: '#f6f7f9', grid: '#e3e6ec', box: '#ffffff', boxS: '#8b97aa', black: '#eceef2', text: '#1c2330', dim: '#667085', wire: '#64748b', bus: '#33506f', clk: '#c2700a', rst: '#b3405f', acc: '#2563eb', crit: '#dc3c3d', ff: '#0f766e', cont: ['#eef3fa', '#f7f9fc'] };
-const DARK = { bg: '#12151b', grid: '#20252f', box: '#232936', boxS: '#66738a', black: '#191d25', text: '#e4e8ef', dim: '#98a2b3', wire: '#75849b', bus: '#a3bbd9', clk: '#e7a14a', rst: '#ee8aa5', acc: '#6ea0ff', crit: '#ff7b7b', ff: '#5cc8bb', cont: ['#1a1f29', '#161a22'] };
+// 학술 논문 도면처럼 흰 바탕에 검은 선. 색은 선택, 경고, 색 메뉴에서만 쓴다.
+const LIGHT = { bg: '#ffffff', box: '#ffffff', boxS: '#000000', black: '#e4e4e4', text: '#000000', dim: '#4a4a4a', wire: '#000000', bus: '#000000', clk: '#8a4b00', rst: '#8a1f3c', acc: '#1f4fd8', crit: '#c62828', ff: '#000000', cont: ['#ffffff', '#f1f1f1'] };
+const DARK = { bg: '#101010', box: '#1c1c1c', boxS: '#e8e8e8', black: '#3a3a3a', text: '#f2f2f2', dim: '#b8b8b8', wire: '#e0e0e0', bus: '#e0e0e0', clk: '#e7a14a', rst: '#ee8aa5', acc: '#7da6ff', crit: '#ff7b7b', ff: '#f2f2f2', cont: ['#101010', '#1a1a1a'] };
 let C = LIGHT;
 
 function fitText(t, maxW, px, min, bold) {
@@ -399,10 +401,10 @@ function fitText(t, maxW, px, min, bold) {
   }
   return { t, px };
 }
-function label(t, x, y, px, color, align = 'left', bold = false, alpha = 1) {
+function label(t, x, y, px, color, align = 'left', bold = false, alpha = 1, italic = false) {
   if (alpha <= 0.02) return;
   ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
-  ctx.font = `${bold ? '600 ' : ''}${px}px ${FONT}`; ctx.fillText(t, x, y); ctx.globalAlpha = 1;
+  ctx.font = `${italic ? 'italic ' : ''}${bold ? '600 ' : ''}${px}px ${FONT}`; ctx.fillText(t, x, y); ctx.globalAlpha = 1;
 }
 
 let VW = 0, VH = 0;
@@ -412,9 +414,6 @@ function paint() {
   if (cv.width !== Math.round(VW * dpr) || cv.height !== Math.round(VH * dpr)) { cv.width = Math.round(VW * dpr); cv.height = Math.round(VH * dpr); }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = C.bg; ctx.fillRect(0, 0, VW, VH);
-  let step = 40 * V.k; while (step < 22) step *= 4; while (step > 100) step /= 4;
-  ctx.fillStyle = C.grid;
-  for (let x = V.x % step; x < VW; x += step) for (let y = V.y % step; y < VH; y += step) ctx.fillRect(x, y, 1.5, 1.5);
   hits = [];
   if (root) container(root, V.x, V.y, 0, { path: root.path, name: root.path, mod: root.mod });
 }
@@ -422,8 +421,8 @@ const seen = (x, y, w, h) => x < VW && y < VH && x + w > 0 && y + h > 0;
 
 function toggleButton(x, y, s, plus, act) {
   if (exporting) return;
-  ctx.fillStyle = C.acc; ctx.beginPath(); ctx.arc(x, y, s / 2, 0, 7); ctx.fill();
-  ctx.strokeStyle = C.bg; ctx.lineWidth = Math.max(1.3, s / 9); ctx.beginPath();
+  ctx.fillStyle = C.bg; ctx.strokeStyle = C.boxS; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, s / 2, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.lineWidth = Math.max(1.2, s / 11); ctx.beginPath();
   ctx.moveTo(x - s * .24, y); ctx.lineTo(x + s * .24, y);
   if (plus) { ctx.moveTo(x, y - s * .24); ctx.lineTo(x, y + s * .24); }
   ctx.stroke();
@@ -442,13 +441,36 @@ function groupHit(p, path, x, y, w) {
   hits.push({ x, y: y - 8 * V.k, w, h: 16 * V.k, cursor: 'pointer', tip: p.closed ? '누르면 포트 묶음을 펼칩니다' : '누르면 포트 묶음을 접습니다', act: () => toggle(S.groups, path + SEP + SEP + p.group, path) });
 }
 
+// 버스 비트 수를 적을 자리. 블록, 다른 선, 다른 라벨과 겹치지 않는 곳을 고르고 없으면 적지 않는다.
+function busLabels(L) {
+  const segs = [], put = [], many = L.lines.length > 400;
+  L.lines.forEach((e, n) => { for (let i = 1; i < e.pts.length; i++) { const [a, b] = e.pts[i - 1], [c, d] = e.pts[i]; segs.push([Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d), n]); } });
+  const cross = (r, q, m) => r[0] < q[2] + m && r[2] > q[0] - m && r[1] < q[3] + m && r[3] > q[1] - m;
+  const boxes = L.boxes.map(b => [b.x, b.y, b.x + b.w, b.y + b.h]);
+  const out = [];
+  L.lines.forEach((e, n) => {
+    if (e.bits < 2) return;
+    const t = full(e.bits), tw = textW(t, 10);
+    const mine = segs.filter(q => q[4] === n && q[2] - q[0] + q[3] - q[1] > 22).sort((p, q) => (q[2] - q[0]) - (p[2] - p[0]) || (q[3] - q[1]) - (p[3] - p[1]));
+    for (const q of mine) for (const f of [.5, .35, .65, .2, .8]) {
+      const side = q[2] - q[0] < 1, x = lerp(q[0], q[2], f), y = lerp(q[1], q[3], f);
+      if (!side && tw + 16 > q[2] - q[0]) continue;
+      const slash = [x - 3, y - 5, x + 3, y + 5], text = side ? [x + 6, y - 5, x + 8 + tw, y + 5] : [x + 4, y - 12, x + 6 + tw, y - 2];
+      const hit = r => boxes.some(b => cross(r, b, 1)) || put.some(b => cross(r, b, 2));
+      if (hit(slash) || hit(text) || !many && segs.some(o => o[4] !== n && (cross(slash, o, 0) || cross(text, o, 0)))) continue;
+      put.push(slash, text); out.push({ x, y, t, side });
+      return;
+    }
+  });
+  return out;
+}
 function container(L, x, y, depth, info) {
   const k = V.k, w = L.w * k, h = L.h * k;
   if (!seen(x, y, w, h)) return;
   if (w < 150 && depth) return solid({ b: info, w: L.w, h: L.h, ports: [], inner: L }, x, y);
   const m = D.modules[L.mod], on = sel && sel.path === L.path;
   ctx.fillStyle = C.cont[depth % 2]; ctx.fillRect(x, y, w, h);
-  ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 : 1.2; ctx.strokeRect(x, y, w, h);
+  ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 : depth ? 1.2 : 2; ctx.strokeRect(x, y, w, h);
   hits.push({ x, y, w, h, node: { path: L.path, mod: L.mod }, bg: true });
 
   const pa = smooth(4.5, 8.5, 10 * k), net = hl && hl.get(L.path);
@@ -457,14 +479,14 @@ function container(L, x, y, depth, info) {
   const wire = (e, lit) => {
     const cdc = O.color === 'clk' && e.cdc.length;
     const col = lit ? C.acc : cdc ? C.crit : e.role === 'c' ? C.clk : e.role === 'r' ? C.rst : e.bits > 1 ? C.bus : C.wire;
-    ctx.strokeStyle = col; ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.5, .95, smooth(.15, .6, k));
-    ctx.lineWidth = (O.simple ? Math.max(.9, Math.min(1.4, k + .4) * Math.min(3.2, .9 + Math.log2(e.bits + 1) / 5)) : e.bits > 1 ? Math.max(1.1, Math.min(4, 2.6 * k)) : Math.max(.6, Math.min(2, 1.1 * k))) + (lit ? 1.2 : 0);
+    ctx.strokeStyle = col; ctx.globalAlpha = lit ? 1 : hl ? .18 : lerp(.55, 1, smooth(.15, .5, k));
+    ctx.lineWidth = (O.simple ? Math.max(.9, Math.min(1.4, k + .4) * (e.bits > 1 ? 1.9 : 1)) : e.bits > 1 ? Math.max(1.1, Math.min(4, 2.6 * k)) : Math.max(.6, Math.min(2, 1.1 * k))) + (lit ? 1.2 : 0);
     if (cdc) ctx.setLineDash([7, 4]);
     ctx.beginPath(); e.pts.forEach(([a, b], i) => i ? ctx.lineTo(x + a * k, y + b * k) : ctx.moveTo(x + a * k, y + b * k)); ctx.stroke(); ctx.setLineDash([]);
     if (O.simple && k > .25) {
       const tip = ([ax, ay], [bx, by]) => {   // a에서 b로 향하는 화살촉
-        const s = 7 * Math.min(1.3, k), dx = Math.sign(bx - ax), dy = dx ? 0 : Math.sign(by - ay), X = x + bx * k, Y = y + by * k;
-        ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(X - dx * s - dy * s * .5, Y - dy * s - dx * s * .5); ctx.lineTo(X - dx * s + dy * s * .5, Y - dy * s + dx * s * .5); ctx.fill();
+        const s = 9 * Math.min(1.4, k), dx = Math.sign(bx - ax), dy = dx ? 0 : Math.sign(by - ay), X = x + bx * k, Y = y + by * k;
+        ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(X - dx * s - dy * s * .36, Y - dy * s - dx * s * .36); ctx.lineTo(X - dx * s + dy * s * .36, Y - dy * s + dx * s * .36); ctx.fill();
       };
       const p = e.pts; if (e.b.b !== -1) tip(p.at(-2), p.at(-1)); if (e.back) tip(p[1], p[0]);
     }
@@ -485,7 +507,7 @@ function container(L, x, y, depth, info) {
       const ex = x + (west ? p.lx + p.lw : p.lx) * k;
       const lit = net && p.m.some(i => net.has(L.md.ports[i].net));
       ctx.strokeStyle = lit ? C.acc : p.role === 'c' ? C.clk : p.role === 'r' ? C.rst : p.w > 1 ? C.bus : C.wire;
-      ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.5, .95, smooth(.15, .6, k)) * (1 - pa * .75); ctx.lineWidth = Math.max(.6, (p.w > 1 ? 2.6 : 1.1) * Math.min(1.5, k)) + (lit ? 1.2 : 0);
+      ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.55, 1, smooth(.15, .5, k)); ctx.lineWidth = Math.max(.6, (p.w > 1 ? 1.9 : 1) * Math.min(1.5, k)) + (lit ? 1.2 : 0);
       ctx.beginPath(); ctx.moveTo(bx, py); ctx.lineTo(ex, py); ctx.stroke(); ctx.globalAlpha = 1;
     }
     if (!p.bundle) portMark(p, bx, py, west, pa);
@@ -505,25 +527,20 @@ function container(L, x, y, depth, info) {
   }
   // 버스 폭 라벨
   const la = smooth(5.5, 7, 9 * k);
-  const put = [];
-  if (la > .02) for (const e of L.lines) {
-    if (e.bits < 2 && e.all.length < 2) continue;
-    let best = null, len = 40;
-    for (let i = 1; i < e.pts.length; i++) { const [a, b] = e.pts[i - 1], [c, d] = e.pts[i]; if (b === d && Math.abs(c - a) > len) { len = Math.abs(c - a); best = [(a + c) / 2, b]; } }
-    if (!best) continue;
-    const t = e.all.length > 1 ? `${e.all.length}개 · ${full(e.bits)}b` : `${e.bits}b`, px = x + best[0] * k, py = y + best[1] * k;
-    if (textW(t, 9) + 6 > len || !seen(px - 60, py - 10, 120, 20)) continue;
-    if (put.some(([a, b]) => Math.abs(a - px) < 70 * k && Math.abs(b - py) < 11 * k)) continue;
-    put.push([px, py]);
-    const tw = textW(t, 9) * k; ctx.globalAlpha = la; ctx.fillStyle = C.cont[depth % 2]; ctx.fillRect(px - tw / 2 - 3, py - 6 * k, tw + 6, 12 * k); ctx.globalAlpha = 1;
-    label(t, px, py, 9 * k, C.dim, 'center', false, la);
+  if (la > .02) for (const { x: lx, y: ly, t, side } of L.labs ||= busLabels(L)) {
+    // 논문 도면의 버스 표기: 선을 가로지르는 사선과 그 옆의 비트 수
+    const px = x + lx * k, py = y + ly * k;
+    if (!seen(px - 60, py - 20, 120, 40)) continue;
+    ctx.globalAlpha = la; ctx.strokeStyle = C.wire; ctx.lineWidth = Math.max(.8, 1.1 * k);
+    ctx.beginPath(); ctx.moveTo(px - 3 * k, py + 5 * k); ctx.lineTo(px + 3 * k, py - 5 * k); ctx.stroke(); ctx.globalAlpha = 1;
+    label(t, px + (side ? 7 : 5) * k, py - (side ? 0 : 7) * k, 10 * k, C.text, 'left', false, la);
   }
   // 제목: 화면에서 너무 작아지지 않게 하고, 위쪽이 화면 밖이면 따라 내려온다.
   const pin = y < depth * 27, tp = fitText(m.n + (depth ? '   ' + info.name : ''), Math.min(w, VW) - 46, Math.min(pin ? 14 : 24, Math.max(11, 15 * k)), 9, true);
   if (tp) {
     const hh = pin ? Math.min(27, h) : Math.max(HEAD * k, tp.px + 8), ty = Math.min(Math.max(y, depth * 27), y + h - hh), tx = Math.max(x, 0);
     const tw = textW(tp.t, tp.px, true);
-    ctx.globalAlpha = .93; ctx.fillStyle = C.cont[depth % 2]; ctx.fillRect(tx + 1, ty + 1, Math.min(w - 2, tw + 48), hh - 2); ctx.globalAlpha = 1;
+    ctx.globalAlpha = .93; ctx.fillStyle = C.cont[depth % 2]; ctx.fillRect(tx + 2, ty + 2, Math.min(w - 4, tw + 48), hh - 3); ctx.globalAlpha = 1;
     label(tp.t, tx + 12, ty + hh / 2, tp.px, C.text, 'left', true);
     if (depth) toggleButton(tx + tw + 28, ty + hh / 2, Math.max(13, Math.min(20, 16 * k)), false, () => toggle(S.open, L.path, L.path));
   }
@@ -542,14 +559,14 @@ function solid(o, x, y) {
   hits.push({ x, y, w, h, node: b });
   if (O.color === 'clk') {
     // 왼쪽 띠: 클럭 도메인별 FF 비율
-    const dm = domainMix(b), sum = dm.reduce((s, d) => s + d[1], 0), bw = Math.max(4, Math.min(9, 8 * k)); let yy = y;
+    const dm = domainMix(b), sum = dm.reduce((s, d) => s + d[1], 0), bw = Math.max(3, Math.min(6, 4.5 * k)); let yy = y + 1;
     if (sum) { ctx.globalAlpha = .13; ctx.fillStyle = domColor(dm[0][0]); ctx.fillRect(x + 1, y + 1, w - 2, h - 2); ctx.globalAlpha = 1; }
-    for (const [n, v] of dm) { const hh = h * v / sum; ctx.fillStyle = domColor(n); ctx.fillRect(x - bw, yy, bw, Math.max(1, hh - (hh > 6 ? 1 : 0))); yy += hh; }
+    for (const [n, v] of dm) { const hh = (h - 2) * v / sum; ctx.fillStyle = domColor(n); ctx.fillRect(x + 1, yy, bw, Math.max(1, hh - (hh > 6 ? 1 : 0))); yy += hh; }
   }
   const pa = o.ports.length ? smooth(4.5, 8.5, 10 * k) : 0, ma = smooth(3.2, 5.5, 10 * k) * (o.inner ? 0 : 1);
   if (o.detail) {
     // 간단히 보기: 충분히 확대했을 때만 포트 이름이 서서히 나타난다.
-    const da = smooth(5.5, 9, 5.5 * k);
+    const da = exporting ? 0 : smooth(6.5, 9, 5.5 * k);
     if (da > .02) for (const p of o.detail) {
       const west = p.side === 'W', px = west ? x + 5 * k : x + w - 5 * k, py = y + p.y * k;
       label(portText(p), px, py, 5.5 * k, p.closed ? link : ink, west ? 'left' : 'right', false, da);
@@ -562,15 +579,17 @@ function solid(o, x, y) {
     groupHit(p, b.path, west ? px : px - w / 2, py, w / 2);
   }
   const btn = (D.modules[b.mod].kids.length > 0 || b.stack) && w > 34 && h > 20, bs = Math.max(13, Math.min(22, 15 * k));
-  // 모듈명: 멀리서는 블록 가운데, 가까이서는 머리글 자리
-  const tp = w > 24 && fitText(m.n, w - 8 - (btn && ma > .5 ? bs + 6 : 0), Math.min(26, Math.max(11, 14 * k)), 7, true);
-  if (tp && h > tp.px) label(tp.t, lerp(x + (w - textW(tp.t, tp.px, true)) / 2, x + 8 * k, ma), lerp(y + h / 2, y + 12 * k, ma), tp.px, ink, 'left', true);
+  // 모듈명과 인스턴스명은 블록 가운데에 두고, 포트 이름이 나타나면 위쪽 머리글 자리로 올라간다.
+  const up = o.detail ? (exporting ? 0 : smooth(5, 6.5, 5.5 * k)) : ma, big = o.detail ? lerp(17, 14, up) : 14;
+  const tp = w > 24 && fitText(m.n, w - 10 - (btn && !exporting ? (bs * 2 + 8) * up : 0), Math.min(26, Math.max(11, big * k)), 7, true);
+  const over = b.insts?.[0].o, pv = over && over.map(n => `${n}=${(m.p.find(q => q[0] === n) || [0, '?'])[1]}`).join(', ');
+  const sub = ma > .02 && fitText((b.stack ? `×${b.stack}  ` : '') + b.name + (pv ? ` (${pv})` : ''), w - 16 * k, Math.min(20, 11 * k), Math.min(18, 10 * k));
+  const mid = y + h / 2 - (sub ? 8 * k * ma : 0);
+  if (tp && h > tp.px) label(tp.t, x + w / 2, lerp(mid, y + 12 * k, up), tp.px, ink, 'center', true);
   if (ma > .02) {
-    const over = b.insts?.[0].o, pv = over && over.map(n => `${n}=${(m.p.find(q => q[0] === n) || [0, '?'])[1]}`).join(', ');
-    const sub = fitText((b.stack ? `×${b.stack}  ` : '') + b.name + (pv ? `  #(${pv})` : ''), w - 16 * k, 10 * k, 10 * k);
-    if (sub) label(sub.t, x + 8 * k, y + 26 * k, sub.px, dim, 'left', false, ma);
+    if (sub) label(sub.t, x + w / 2, lerp(mid + 17 * k, y + 26 * k, up), sub.px, dim, 'center', false, ma, true);
     if (badFiles.has(m.file)) label('⚠ 문법 오류', x + w / 2, y + h - 9 * k, 9 * k, heat ? ink : C.crit, 'center', true, ma);
-    if (m.tff) label(`FF ${fmt(ffOf(b))}b`, x + 8 * k, y + h - 9 * k, 9 * k, heat ? ink : C.ff, 'left', true, ma);
+    if (m.tff) label(`FF ${fmt(ffOf(b))}b`, x + 8 * k, y + h - 9 * k, 10 * k, heat ? ink : C.ff, 'left', false, ma);
     if (m.ti) label(`하위 ${fmt(m.ti)}`, x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
     if (black) label('정의 없음', x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
   }
@@ -918,8 +937,8 @@ class SvgCtx {
   fillRect(x, y, w, h) { this.out.push(this.rect(x, y, w, h) + ` fill="${this.fillStyle}"${this.a()}/>`); }
   strokeRect(x, y, w, h) { this.out.push(this.rect(x, y, w, h) + this.st() + this.a() + '/>'); }
   fillText(t, x, y) {
-    const m = /^(600 )?([\d.]+)px/.exec(this.font);
-    this.out.push(`<text x="${this.n(x)}" y="${this.n(y)}" font-size="${(+m[2]).toFixed(1)}"${m[1] ? ' font-weight="600"' : ''} fill="${this.fillStyle}" text-anchor="${{ left: 'start', center: 'middle', right: 'end' }[this.textAlign]}" dominant-baseline="central"${this.a()}>${this.esc(t)}</text>`);
+    const m = /^(italic )?(600 )?([\d.]+)px/.exec(this.font);
+    this.out.push(`<text x="${this.n(x)}" y="${this.n(y)}" font-size="${(+m[3]).toFixed(1)}"${m[1] ? ' font-style="italic"' : ''}${m[2] ? ' font-weight="600"' : ''} fill="${this.fillStyle}" text-anchor="${{ left: 'start', center: 'middle', right: 'end' }[this.textAlign]}" dominant-baseline="central"${this.a()}>${this.esc(t)}</text>`);
   }
 }
 function toSvg() {
@@ -928,7 +947,7 @@ function toSvg() {
     ctx = new SvgCtx(); V = { x: M, y: M, k }; VW = W; VH = H; hits = []; exporting = true;
     ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
     container(root, V.x, V.y, 0, { path: root.path, name: root.path, mod: root.mod });
-    return { W, H, svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Segoe UI, Malgun Gothic, Noto Sans CJK KR, sans-serif">${ctx.out.join('\n')}</svg>` };
+    return { W, H, svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${FONT.replace(/"/g, '')}">${ctx.out.join('\n')}</svg>` };
   } finally { [ctx, V, VW, VH, hits, exporting] = keep; }
 }
 const download = (blob, name) => { const a = el('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
