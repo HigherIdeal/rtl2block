@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>RTL</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <b class="logo"></b>
+  <button id="bOpen">폴더 열기</button>
+  <select id="topSel" title="top 모듈" hidden></select>
+  <div class="searchBox"><input id="search" placeholder="모듈, 인스턴스 검색 ( / )" autocomplete="off"><div id="results" hidden></div></div>
+  <span class="grow"></span>
+  <button id="bMore" title="보이는 블록을 한 단계 더 펼치기">한 단계 펼치기</button>
+  <button id="bFold">모두 접기</button>
+  <button id="bFit" title="단축키 F">전체 보기</button>
+  <button id="bFF">FF 리포트</button>
+  <button id="bIssues" hidden></button>
+  <details id="opts"><summary>옵션</summary><div class="menu">
+    <label><input type="checkbox" data-o="hideClk"> clock, reset 숨기기</label>
+    <label><input type="checkbox" data-o="stack"> 반복 인스턴스 묶기</label>
+    <label><input type="checkbox" data-o="group"> 포트를 이름 앞부분으로 묶기</label>
+    <label><input type="checkbox" data-o="hideNc"> 미연결 포트 숨기기</label>
+    <label><input type="checkbox" data-o="logic"> 내부 로직 블록 표시</label>
+    <label><input type="checkbox" data-o="dark"> 어두운 화면</label>
+  </div></details>
+</header>
+<main>
+  <nav id="tree"></nav>
+  <div id="stage"><canvas id="cv"></canvas><div id="busy" hidden></div><div id="tip" hidden></div></div>
+  <aside id="side" hidden></aside>
+</main>
+<dialog id="dlgOpen">
+  <form method="dialog" id="openForm">
+    <h2>RTL 폴더 열기</h2>
+    <div class="row"><input id="path" spellcheck="false" placeholder="폴더 경로"><button type="button" id="bGo">이동</button></div>
+    <div id="dirs"></div>
+    <details><summary>고급 옵션</summary>
+      <div class="grid">
+        <label>제외할 경로 문자열 (한 줄에 하나)<textarea id="oEx" placeholder="/tb/&#10;rams/synth"></textarea></label>
+        <label>define (한 줄에 하나)<textarea id="oDef" placeholder="SYNTHESIS&#10;WIDTH=32"></textarea></label>
+        <label>include 경로 추가<textarea id="oInc"></textarea></label>
+        <label>filelist (.f) 경로<textarea id="oF"></textarea></label>
+        <label>top 모듈 (비우면 자동)<input id="oTop"></label>
+        <label class="chk"><input type="checkbox" id="oSingle"> 모든 파일을 한 컴파일 단위로</label>
+      </div>
+    </details>
+    <p id="openErr" class="err"></p>
+    <div class="row end"><button type="button" id="bCancel">취소</button><button type="button" id="bAnalyze" class="pri">이 폴더 분석</button></div>
+  </form>
+</dialog>
+<dialog id="dlgTable"><div class="row"><h2 id="tblTitle"></h2><span class="grow"></span><button id="bCsv">CSV 저장</button><button id="bClose">닫기</button></div><div id="tbl"></div></dialog>
+<script src="/elk-api.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

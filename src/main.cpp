@@ -1,0 +1,276 @@
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <random>
+#include <sstream>
+
+#include "analyze.h"
+#include "assets.h"
+#include "server.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+
+static const char* usage =
+    APP_NAME " - Verilog/SystemVerilog 계층 블록 다이어그램 뷰어\n\n"
+    "사용법: " APP_NAME " [폴더] [옵션]\n"
+    "  폴더              분석할 폴더. 생략하면 화면에서 고릅니다.\n"
+    "  -f 파일           filelist(.f). 지정하면 이 목록의 파일만 읽습니다.\n"
+    "  -I 경로           include 경로 추가\n"
+    "  -D 이름[=값]      define 추가\n"
+    "  --top 이름        top 모듈 지정 (기본: 자동)\n"
+    "  --exclude 문자열  경로에 이 문자열이 있는 파일 제외 (여러 번 가능)\n"
+    "  --single-unit     모든 파일을 한 컴파일 단위로 처리\n"
+    "  --port 번호       화면 포트 (기본: 자동)\n"
+    "  --no-browser      브라우저를 열지 않고 주소만 표시\n"
+    "  --report 파일     화면 없이 FF 리포트를 CSV로 저장하고 종료\n";
+
+static std::mutex lock;       // 아래 두 값 보호
+static Design design;
+static AnalyzeOptions current;
+static std::mutex analyzing;  // 분석은 한 번에 하나만
+
+static std::string randomToken() {
+    std::random_device rd;
+    std::string t;
+    for (int i = 0; i < 4; i++) {
+        char b[9];
+        snprintf(b, sizeof b, "%08x", unsigned(rd()));
+        t += b;
+    }
+    return t;
+}
+
+static void openBrowser(const std::string& url) {
+#ifdef _WIN32
+    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+    if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return;
+    if (pid_t p = fork(); p == 0) {
+        if (fork() == 0) {
+            setsid();
+            if (!freopen("/dev/null", "w", stderr) || !freopen("/dev/null", "w", stdout)) _exit(1);
+            for (auto b : {"xdg-open", "firefox", "google-chrome", "chromium-browser", "chromium"})
+                execlp(b, b, url.c_str(), nullptr);  // 있으면 돌아오지 않는다
+        }
+        _exit(0);
+    }
+    else if (p > 0) waitpid(p, nullptr, 0);
+#endif
+}
+
+static std::string u8(const fs::path& p) {
+    auto s = p.generic_u8string();
+    return {reinterpret_cast<const char*>(s.data()), s.size()};
+}
+
+static std::vector<std::string> lines(const std::string& s) {
+    std::vector<std::string> v;
+    std::istringstream in(s);
+    for (std::string l; std::getline(in, l);) {
+        while (!l.empty() && isspace((unsigned char)l.back())) l.pop_back();
+        size_t a = l.find_first_not_of(" \t");
+        if (a != l.npos) v.push_back(l.substr(a));
+    }
+    return v;
+}
+
+static Response error(int status, const std::string& msg) {
+    return {status, "application/json; charset=utf-8", "{\"error\":" + jsonStr(msg) + "}"};
+}
+
+static Response browse(std::string path) {
+    std::error_code ec;
+#ifdef _WIN32
+    if (path == "/") {  // 드라이브 목록
+        std::string o = "{\"path\":\"/\",\"parent\":null,\"rtl\":0,\"dirs\":[";
+        DWORD mask = GetLogicalDrives();
+        bool first = true;
+        for (int i = 0; i < 26; i++)
+            if (mask >> i & 1) {
+                o += std::string(first ? "" : ",") + "\"" + char('A' + i) + ":/\"";
+                first = false;
+            }
+        return {200, "application/json; charset=utf-8", o + "]}"};
+    }
+    const char* home = getenv("USERPROFILE");
+#else
+    const char* home = getenv("HOME");
+#endif
+    if (path.empty()) path = home ? home : ".";
+    fs::path p = fs::weakly_canonical(fs::path(path), ec);
+    if (!fs::is_directory(p, ec)) return error(404, "폴더가 아닙니다: " + path);
+    std::vector<std::string> dirs;
+    int rtl = 0;
+    for (auto it = fs::directory_iterator(p, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        std::error_code e2;
+        auto n = u8(it->path().filename());
+        if (it->is_directory(e2)) {
+            if (n[0] != '.') dirs.push_back(n);
+        }
+        else if (auto e = it->path().extension(); e == ".v" || e == ".sv") rtl++;
+    }
+    std::sort(dirs.begin(), dirs.end());
+    std::string parent = p.has_relative_path() ? jsonStr(u8(p.parent_path())) : "null";
+#ifdef _WIN32
+    if (!p.has_relative_path()) parent = "\"/\"";
+#endif
+    std::string o = "{\"path\":" + jsonStr(u8(p)) + ",\"parent\":" + parent +
+                    ",\"rtl\":" + std::to_string(rtl) + ",\"dirs\":[";
+    for (size_t i = 0; i < dirs.size(); i++) o += (i ? "," : "") + jsonStr(dirs[i]);
+    return {200, "application/json; charset=utf-8", o + "]}"};
+}
+
+static std::string optionsJson(const AnalyzeOptions& o) {
+    auto arr = [](const std::vector<std::string>& v) {
+        std::string s = "[";
+        for (size_t i = 0; i < v.size(); i++) s += (i ? "," : "") + jsonStr(v[i]);
+        return s + "]";
+    };
+    return "{\"root\":" + jsonStr(o.root) + ",\"excludes\":" + arr(o.excludes) + ",\"incs\":" +
+           arr(o.includeDirs) + ",\"defines\":" + arr(o.defines) + ",\"filelists\":" + arr(o.filelists) +
+           ",\"top\":" + jsonStr(o.top) + ",\"single\":" + (o.singleUnit ? "true" : "false") + "}";
+}
+
+static Response api(const Request& r) {
+    if (r.path == "/api/browse") {
+        auto it = r.query.find("path");
+        return browse(it == r.query.end() ? "" : it->second);
+    }
+    if (r.path == "/api/state") {
+        std::lock_guard g(lock);
+        return {200, "application/json; charset=utf-8",
+                "{\"app\":\"" APP_NAME "\",\"options\":" + optionsJson(current) + ",\"design\":" + (design.ok ? design.summary : "null") +
+                    ",\"error\":" + jsonStr(design.error) + "}"};
+    }
+    if (r.path == "/api/open" && r.method == "POST") {
+        AnalyzeOptions o;
+        std::istringstream in(r.body);  // key=value&... (application/x-www-form-urlencoded)
+        std::map<std::string, std::string> f;
+        for (std::string kv; std::getline(in, kv, '&');) {
+            size_t c = kv.find('=');
+            if (c != kv.npos) f[urlDecode(kv.substr(0, c))] = urlDecode(kv.substr(c + 1));
+        }
+        o.root = f["root"];
+        o.excludes = lines(f["excludes"]);
+        o.includeDirs = lines(f["incs"]);
+        o.defines = lines(f["defines"]);
+        o.filelists = lines(f["filelists"]);
+        o.top = f["top"];
+        o.singleUnit = f["single"] == "1";
+        std::lock_guard a(analyzing);
+        Design d = analyze(o);
+        if (!d.ok) return error(400, d.error);
+        std::lock_guard g(lock);
+        design = std::move(d);
+        current = o;
+        return {200, "application/json; charset=utf-8", design.summary};
+    }
+    if (r.path == "/api/module") {
+        std::lock_guard g(lock);
+        auto it = r.query.find("id");
+        size_t id = it == r.query.end() ? size_t(-1) : size_t(strtoull(it->second.c_str(), nullptr, 10));
+        if (id >= design.modules.size()) return error(404, "모듈이 없습니다");
+        return {200, "application/json; charset=utf-8", design.modules[id]};
+    }
+    if (r.path == "/api/ff.csv") {
+        std::lock_guard g(lock);
+        return {200, "text/csv; charset=utf-8", "\xEF\xBB\xBF" + design.ffCsv};
+    }
+    return error(404, "not found");
+}
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+    int port = 0;
+    bool browser = true;
+    std::string report;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "%s 뒤에 값이 필요합니다.\n", a.c_str());
+                exit(2);
+            }
+            return argv[++i];
+        };
+        if (a == "-h" || a == "--help") { fputs(usage, stdout); return 0; }
+        else if (a == "--version") { puts(APP_NAME " " APP_VERSION); return 0; }
+        else if (a == "-f") current.filelists.push_back(next());
+        else if (a == "-I") current.includeDirs.push_back(next());
+        else if (a == "-D") current.defines.push_back(next());
+        else if (a == "--top") current.top = next();
+        else if (a == "--exclude") current.excludes.push_back(next());
+        else if (a == "--single-unit") current.singleUnit = true;
+        else if (a == "--port") port = atoi(next().c_str());
+        else if (a == "--no-browser") browser = false;
+        else if (a == "--report") report = next();
+        else if (!a.empty() && a[0] == '-') {
+            fprintf(stderr, "모르는 옵션: %s\n\n%s", a.c_str(), usage);
+            return 2;
+        }
+        else current.root = a;
+    }
+    if (current.root.empty() && !current.filelists.empty()) current.root = ".";
+    if (!current.root.empty()) {
+        std::error_code ec;
+        if (auto p = fs::weakly_canonical(fs::path(current.root), ec); !ec) current.root = u8(p);
+        printf("분석 중: %s\n", current.root.c_str());
+        fflush(stdout);
+        design = analyze(current);
+        if (!design.ok) fprintf(stderr, "%s\n", design.error.c_str());
+    }
+    if (!report.empty()) {
+        if (!design.ok) return 1;
+        std::ofstream f(fs::path(report), std::ios::binary);
+        f << "\xEF\xBB\xBF" << design.ffCsv;
+        f.close();
+        if (!f) { fprintf(stderr, "저장하지 못했습니다: %s\n", report.c_str()); return 1; }
+        printf("저장했습니다: %s\n", report.c_str());
+        return 0;
+    }
+
+    if (listenLocal(port) < 0) {
+        fprintf(stderr, "포트를 열지 못했습니다. --port 로 다른 번호를 지정해 보세요.\n");
+        return 1;
+    }
+    // 같은 서버를 쓰는 다른 사용자가 소스를 볼 수 없도록 토큰을 요구한다.
+    const std::string token = randomToken();
+    const std::string host = "127.0.0.1:" + std::to_string(boundPort());
+    const std::string url = "http://" + host + "/#" + token;
+    printf("\n화면 주소: %s\n종료하려면 이 창에서 Ctrl+C 를 누르세요.\n", url.c_str());
+    fflush(stdout);
+    if (browser) openBrowser(url);
+
+    Handler h = [&](const Request& r) -> Response {
+        auto hh = r.headers.find("host");
+        if (hh == r.headers.end() || hh->second != host) return error(403, "forbidden");
+        if (r.path.rfind("/api/", 0) == 0) {
+            auto t = r.headers.find("x-token");
+            if (t == r.headers.end() || t->second != token) return error(403, "주소의 토큰이 맞지 않습니다");
+            return api(r);
+        }
+        for (int i = 0; i < assetCount; i++)
+            if (r.path == assets[i].url) {
+                std::string type = r.path == "/" ? "text/html; charset=utf-8"
+                                   : r.path.ends_with(".css") ? "text/css; charset=utf-8"
+                                                              : "text/javascript; charset=utf-8";
+                return {200, type, {reinterpret_cast<const char*>(assets[i].data), assets[i].size}};
+            }
+        return error(404, "not found");
+    };
+    serveForever(h);
+}
