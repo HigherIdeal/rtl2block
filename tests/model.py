@@ -30,6 +30,14 @@ got = sorted((c[2], c[3], c[4].split("\n")[-1], c[5].split("\n")[-1], c[6]) for 
 print(got)
 assert got == [("flag", 1, "clks.clk_a", "clks.clk_b", 1), ("mixed", 4, "clks.clk_a", "clks.clk_b", 0)], got
 
+d = model(exe, "../example/mini_soc")
+soc = d["detail"][d["tops"][0]["m"]]
+resets = {n: (p, b) for n, p, b, _ in soc["rdoms"]}
+print(resets)
+assert {n: b for n, (p, b) in resets.items()} == {"rst_sys_n": 623, "rst_mem_n": 279, "rst_async_n": 4, "": 2}, resets
+assert sum(b for _, _, b, _ in soc["rdoms"]) == sum(b for _, _, b, _ in soc["doms"])
+assert resets["rst_async_n"][0] >= 0 and resets["rst_sys_n"][0] < 0
+
 d = model(exe, "rtl")
 ids = {m["n"]: i for i, m in enumerate(d["modules"])}
 top = d["detail"][ids["top"]]

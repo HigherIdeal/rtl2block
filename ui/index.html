@@ -19,7 +19,7 @@
   <button id="bAuto" hidden title="Discard moved positions and lay out automatically">Auto layout</button>
   <button id="bFF">FF report</button>
   <button id="bIssues" hidden></button>
-  <select id="color" title="Block color"><option value="type">Color: block type</option><option value="none">Color: none</option><option value="ff">Color: FF heatmap</option><option value="clk">Color: clock domain</option></select>
+  <select id="color" title="Block color"><option value="type">Color: block type</option><option value="none">Color: none</option><option value="ff">Color: FF heatmap</option><option value="clk">Color: clock domain</option><option value="rst">Color: reset domain</option></select>
   <button id="bCdc" hidden></button>
   <details id="views" class="pop"><summary>Views</summary><div class="menu"><form id="viewForm" class="row"><input id="viewName" placeholder="View name"><button>Save this view</button></form><div id="viewList"></div></div></details>
   <details id="exp" class="pop"><summary>Export</summary><div class="menu"><button id="bSvg">Save SVG</button><button id="bPdf">Save PDF (choose PDF in the print dialog)</button></div></details>
@@ -29,6 +29,7 @@
     <label><input type="checkbox" data-o="stack"> Stack repeated instances</label>
     <label><input type="checkbox" data-o="group"> Group ports by name prefix</label>
     <label><input type="checkbox" data-o="hideNc"> Hide unconnected ports</label>
+    <label><input type="checkbox" data-o="proto"> Show bus protocol names</label>
     <label><input type="checkbox" data-o="logic"> Show logic block</label>
     <label><input type="checkbox" data-o="auto"> Refresh when files change</label>
     <label><input type="checkbox" data-o="dark"> Dark mode</label>

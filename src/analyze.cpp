@@ -84,10 +84,10 @@ struct Reg {
     uint64_t bits = 0;
     char kind = 'f';  // f: FF, m: 메모리 배열, l: 래치
     std::string clock, edge, reset, resetName;
-    int clockNet = -1;
+    int clockNet = -1, resetNet = -1;
 };
 
-// 모듈 안에서 본 클럭 도메인. port가 있으면 실제 클럭은 상위에서 정해진다.
+// 모듈 안에서 본 클럭 또는 리셋 도메인. port가 있으면 실제 클럭은 상위에서 정해진다.
 struct Dom {
     std::string name;
     int port = -1;
@@ -136,6 +136,8 @@ struct Module {
     int depth = 0;
     std::vector<Dom> doms;
     std::vector<int> netDom;                    // net -> 도메인 (-1: 클럭 아님)
+    std::vector<Dom> rstDoms;                   // 리셋 도메인. 이름이 비면 리셋 없는 FF
+    std::vector<int> netRst;                    // net -> 리셋 도메인 (-1: 리셋 아님)
     std::vector<int> through;                   // 출력 포트 -> 같은 클럭인 입력 포트
     std::vector<std::vector<int>> portLaunch;   // 출력 포트를 구동하는 FF의 도메인
     std::vector<std::vector<int>> portCapture;  // 입력 포트를 받는 FF의 도메인
@@ -166,10 +168,10 @@ void collectEdges(const TimingControl& t, std::vector<EdgeInfo>& out) {
     }
 }
 
-bool looksReset(std::string s) {
+bool looksReset(std::string s, bool clear = true) {
     for (auto& c : s) c = char(tolower(c));
-    return s.find("rst") != s.npos || s.find("reset") != s.npos || s.find("clr") != s.npos ||
-           s.find("clear") != s.npos;
+    return s.find("rst") != s.npos || s.find("reset") != s.npos ||
+           (clear && (s.find("clr") != s.npos || s.find("clear") != s.npos));
 }
 
 bool looksSync(std::string s) {
@@ -268,6 +270,9 @@ private:
 
     static void describeType(Port& p, const Type& t) {
         p.width = widthOf(t);
+        const Type* e = &t;
+        while (e->isArray() && e->getArrayElementType()) e = e->getArrayElementType();
+        if (e != &t && e->isStruct() && e->isAlias()) p.type = std::string(e->name);
         if (!t.isStruct()) return;
         p.type = t.isAlias() ? std::string(t.name) : "struct";
         for (auto& f : t.getCanonicalType().as<Scope>().membersOfType<FieldSymbol>())
@@ -686,7 +691,7 @@ private:
             // 출력 포트 연결은 "연결식 = 포트" 형태의 대입으로 표현된다.
             auto& x = e->kind == ExpressionKind::Assignment ? e->as<AssignmentExpression>().left() : *e;
             if (mods[child].ports[it->second].width == 1 &&
-                (mods[child].ports[it->second].role == 'c' || looksClock(std::string(pc->port.name))))
+                (mods[child].ports[it->second].role || looksClock(std::string(pc->port.name))))
                 if (int n = selectedNet(c, x); n >= 0) out.conns.push_back({it->second, n});
             for (int n : netsIn(c, x)) out.conns.push_back({it->second, n});
         }
@@ -850,7 +855,7 @@ private:
             if (edges.size() > 1 && inCond(sym)) {
                 r.reset = "async";
                 r.resetName = std::string(sym->name);
-                if (isSignal(*sym)) c.resetNets.insert(netFor(c, sym));
+                if (isSignal(*sym)) c.resetNets.insert(r.resetNet = netFor(c, sym));
             }
             else if (!clk) clk = &e;
         }
@@ -869,6 +874,8 @@ private:
                 if (looksReset(std::string(y->name))) {
                     r.reset = "sync";
                     r.resetName = std::string(y->name);
+                    // clear, clr은 리셋 신호로 치지 않는다.
+                    if (isSignal(*y) && !isLocalVar(*y) && looksReset(r.resetName, false)) r.resetNet = netFor(c, y);
                     break;
                 }
     }
@@ -917,7 +924,7 @@ private:
         for (int n : c.resetNets)
             if (!m.nets[remap[n]].role) m.nets[remap[n]].role = 'r';
 
-        for (auto& x : m.regs) if (x.clockNet >= 0) x.clockNet = remap[x.clockNet];
+        for (auto& x : m.regs) { if (x.clockNet >= 0) x.clockNet = remap[x.clockNet]; if (x.resetNet >= 0) x.resetNet = remap[x.resetNet]; }
 
         // 하위 모듈의 clock/reset 포트에 이어진 net도 clock/reset이다.
         for (auto& i : m.insts)
@@ -1437,6 +1444,43 @@ private:
         if (v.size() < 8 && std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x);
     }
 
+    // FF를 리셋 신호별로 나눈다. 다른 신호와 섞이거나 FF를 거친 리셋은 새 도메인이다.
+    template<typename Sub>
+    void resetDomains(Ctx& c, Module& m, const std::vector<int>& remap, const std::vector<const SubNet*>& subOf,
+                      const std::vector<int>& inPort, Sub& sub) {
+        const int N = int(m.nets.size());
+        std::vector<int> from(N, -1);
+        for (auto& [to, srcs] : c.assignedFrom)   // 반전이나 단순 대입
+            if (srcs.size() == 1 && remap[srcs[0]] != remap[to] && m.nets[remap[to]].width == 1) from[remap[to]] = remap[srcs[0]];
+        m.netRst.assign(N, -1);
+        auto add = [&](const std::string& name, int port, const std::string& sel) {
+            m.rstDoms.push_back({name, port, 0, sel});
+            return int(m.rstDoms.size()) - 1;
+        };
+        auto domOf = [&](int n) {
+            int root = n;
+            for (int k = 0; k < 64 && inPort[root] < 0 && from[root] >= 0; k++) root = from[root];
+            if (m.netRst[root] < 0) {
+                auto* x = subOf[root];
+                m.netRst[root] = add(m.nets[root].name, inPort[x ? x->base : root], x ? x->sel : "");
+            }
+            return m.netRst[n] = m.netRst[root];
+        };
+        int none = -1;
+        auto noReset = [&] { return none < 0 ? none = add("", -1, "") : none; };
+        for (auto& r : m.regs)
+            if (r.kind == 'f') m.rstDoms[r.resetNet >= 0 ? domOf(r.resetNet) : noReset()].bits += r.bits;
+        for (auto& i : m.insts)
+            for (auto& d : mods[i.mod].rstDoms) {
+                int id = -1;
+                if (d.name.empty()) id = noReset();
+                else if (d.port >= 0)
+                    for (auto& x : i.conns) if (x.port == d.port) { id = domOf(d.sel.empty() ? x.net : sub(x.net, d.sel)); break; }
+                if (id < 0) id = add(i.name + "." + d.name, -1, "");
+                m.rstDoms[id].bits += d.bits;
+            }
+    }
+
     // 클럭 도메인을 정하고, 도메인을 건너는 신호를 찾는다.
     void clockDomains(Ctx& c, Module& m, const std::vector<int>& remap) {
         // 하위 모듈이 구조체 포트에서 골라 쓰는 클럭을 이 모듈의 net으로 만든다.
@@ -1456,9 +1500,10 @@ private:
             m.subs.push_back({remap[n], remap[k.first], k.second});
         }
         for (auto& i : m.insts)
-            for (auto& d : mods[i.mod].doms)
-                if (d.port >= 0 && !d.sel.empty())
-                    for (auto& x : i.conns) if (x.port == d.port) { sub(x.net, d.sel); break; }
+            for (auto* doms : {&mods[i.mod].doms, &mods[i.mod].rstDoms})
+                for (auto& d : *doms)
+                    if (d.port >= 0 && !d.sel.empty())
+                        for (auto& x : i.conns) if (x.port == d.port) { sub(x.net, d.sel); break; }
 
         const int N = int(m.nets.size());
         std::vector<const SubNet*> subOf(N);
@@ -1508,6 +1553,7 @@ private:
             }
             return m.netDom[n] = m.netDom[root];
         };
+        resetDomains(c, m, remap, subOf, inPort, sub);
         for (auto& r : m.regs)
             if (r.kind == 'f' && r.clockNet >= 0) m.doms[domOf(r.clockNet)].bits += r.bits;
 
@@ -1707,9 +1753,16 @@ std::string moduleJson(const Module& m) {
         j.comma();
         j.raw("[").str(x.name).raw(",").raw(std::to_string(x.port)).raw(",").num(x.bits).raw(",").str(x.sel).raw("]");
     }
-    j.raw("],\"nd\":[");
-    for (size_t i = 0; i < m.netDom.size(); i++)
-        if (m.netDom[i] >= 0) { j.comma(); j.num(i).raw(",").num(uint64_t(m.netDom[i])); }
+    j.raw("],\"rdoms\":[");
+    for (auto& x : m.rstDoms) {
+        j.comma();
+        j.raw("[").str(x.name).raw(",").raw(std::to_string(x.port)).raw(",").num(x.bits).raw(",").str(x.sel).raw("]");
+    }
+    for (auto& [key, dom] : {std::pair{"nd", &m.netDom}, std::pair{"rnd", &m.netRst}}) {
+        j.raw("],\"").raw(key).raw("\":[");
+        for (size_t i = 0; i < dom->size(); i++)
+            if ((*dom)[i] >= 0) { j.comma(); j.num(i).raw(",").num(uint64_t((*dom)[i])); }
+    }
     j.raw("],\"fsm\":[");
     for (auto& f : m.fsms) {
         j.comma();
