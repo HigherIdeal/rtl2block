@@ -1,12 +1,13 @@
-# rtlcanvas (임시 이름)
+# rtl2block
 
 폴더를 고르면 Verilog/SystemVerilog 계층과 top 모듈을 찾아 무한 캔버스에 블록 다이어그램으로 보여 줍니다.
 설치와 인터넷 연결이 필요 없는 실행 파일 하나입니다. 화면은 PC의 웹 브라우저에 뜹니다.
 
 ## 실행
 
-- Windows: `rtlcanvas.exe`를 두 번 누릅니다.
-- Red Hat: `./rtlcanvas` 또는 `./rtlcanvas /path/to/rtl`
+- Windows: `rtl2block.exe`를 두 번 누릅니다.
+- Red Hat: `./rtl2block` 또는 `./rtl2block /path/to/rtl`
+- 시험용 RTL이 없으면 NVDLA(github.com/nvdla/hw)를 받아 `vmod` 폴더를 고르세요.
 
 브라우저가 자동으로 열리지 않으면 창에 표시된 주소를 브라우저에 붙여 넣으세요. `--help`로 옵션을 볼 수 있습니다.
 
