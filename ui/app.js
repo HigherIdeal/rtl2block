@@ -16,8 +16,9 @@ const shown = p => p.split(SEP).join('.');
 
 let appName = '';
 let D = null, topIdx = 0, mods = new Map();
+let past = [], posV = 0;                 // 옮기기 되돌리기 기록
 let S;                                  // 펼침 상태
-const resetState = () => { S = { open: new Set(), groups: new Set(), unstacked: new Set() }; cache.clear(); nodes.clear(); sel = null; hl = null; };
+const resetState = () => { S = { open: new Set(), groups: new Set(), unstacked: new Set(), pos: new Map() }; past = []; cache.clear(); nodes.clear(); sel = null; hl = null; };
 const O = { simple: true, hideClk: true, stack: true, group: true, hideNc: false, logic: false, auto: true, dark: false, color: 'type' };
 // 옵션과 뷰는 실행할 때마다 포트가 바뀌므로 브라우저 대신 실행 파일 쪽에 저장한다.
 const store = (key, val) => api('/api/store?key=' + encodeURIComponent(key), val === undefined ? {} : { method: 'POST', body: JSON.stringify(val) });
@@ -200,7 +201,8 @@ const cache = new Map();                // 경로 -> { sig, layout }
 const nodes = new Map();                // 경로 -> { mod, inst, parent } (강조 추적과 검색용)
 
 const under = (set, path) => [...set].filter(x => x === path || x.startsWith(path + SEP)).sort().join('\f');
-const sigOf = path => [O.simple, O.hideClk, O.stack, O.group, O.hideNc, O.logic].join() + '\v' + [S.open, S.groups, S.unstacked].map(s => under(s, path)).join('\v');
+const baseSig = path => [O.simple, O.hideClk, O.stack, O.group, O.hideNc, O.logic].join() + '\v' + [S.open, S.groups, S.unstacked].map(s => under(s, path)).join('\v') + '\v' + [...S.pos].filter(([p]) => p.startsWith(path + SEP)).map(([p, o]) => p + o.v).sort().join('\f');
+const sigOf = path => baseSig(path) + '\v' + (S.pos.get(path)?.v || 0);
 
 // 모듈 안 net을 블록 포트 사이의 선으로 바꾼다.
 function makeEdges(md, blocks, blockPorts, ownPorts, used) {
@@ -274,6 +276,12 @@ function collapsedBox(b, vis, detail) {
 async function layout(path, modId) {
   const sig = sigOf(path), hit = cache.get(path);
   if (hit && hit.sig === sig) return hit.layout;
+  const bsig = baseSig(path), done = base => {
+    const res = S.pos.has(path) ? arrange(base, S.pos.get(path)) : base;
+    cache.set(path, { sig, layout: res, bsig, base });
+    return res;
+  };
+  if (hit && hit.bsig === bsig) return done(hit.base);
   const md = await getMod(modId), blocks = makeBlocks(path, md);
   const kids = await Promise.all(blocks.map(async b => {
     const cmd = await getMod(b.mod);
@@ -298,6 +306,7 @@ async function layout(path, modId) {
   const elkEdges = edges.map((e, i) => ({ id: 'e' + i, sources: [eid(e.a, i)], targets: [eid(e.b, i)] }));
   const boxes = blocks.map((b, i) => {
     const k = kids[i], size = k.inner ? { w: k.inner.w, h: k.inner.h } : collapsedBox(b, k.vis, k.detail);
+    if (k.detail) size.h = Math.max(size.h, 10 + 10 * Math.max(...['W', 'E'].map(d => ends[i].filter(q => q[1] === d).length)));   // 선이 붙을 자리가 모자라지 않게
     const box = { b, i, ...size, inner: k.inner, detail: k.detail, ports: k.vis.map(p => ({ ...p, nc: !used.has(pid(i, p)) })) };
     if (k.detail) {
       const c = { W: 0, E: 0 }; for (const p of k.detail) p.y = HEAD + c[p.side]++ * DP + 5;
@@ -390,8 +399,178 @@ async function layout(path, modId) {
   for (const e of lines) { e.all = allNets(e); e.cdc = e.all.filter(n => cross.has(n)); }
   const res = { path, mod: modId, md, cross, w: W, h: H, boxes, lines, ports, gx, logic: lg ? { x: lg.x + padX, y: lg.y + padY, w: 110, h: 46 } : null };
   // 상위 배치에서 쓰는 포트 묶음에는 m(원래 포트 번호)과 y가 있어야 한다.
-  cache.set(path, { sig, layout: res });
-  return res;
+  return done(res);
+}
+
+/* ---------- 손으로 옮긴 배치 ---------- */
+const GRID = 10, LOGIC = '\x01logic';
+const snapTo = v => Math.round(v / GRID) * GRID;
+const overlap = (a, b, m) => a.x < b.x + b.w + 2 * m && b.x < a.x + a.w + 2 * m && a.y < b.y + b.h + m && b.y < a.y + a.h + m;
+// 다른 블록과 겹치지 않는 가장 가까운 격자 자리
+function freeSpot(it, others) {
+  const X = snapTo(it.x), Y = snapTo(it.y), ok = (x, y) => !others.some(o => overlap({ x, y, w: it.w, h: it.h }, o, 2 * GRID));
+  if (ok(X, Y)) return [X, Y];
+  for (let r = 1; r < 2000; r++) {
+    let best = null;
+    const tryAt = (i, j) => { const d = i * i + j * j; if ((!best || d < best[2]) && ok(X + i * GRID, Y + j * GRID)) best = [X + i * GRID, Y + j * GRID, d]; };
+    for (let t = -r; t <= r; t++) { tryAt(t, -r); tryAt(t, r); tryAt(-r, t); tryAt(r, t); }
+    if (best) return best;
+  }
+  return [X, Y];
+}
+// 지금 보이는 배치를 고정값으로 적어 둔다.
+const capture = L => ({ v: ++posV, b: Object.fromEntries([...L.boxes.map(b => [b.b.path, [b.x, b.y, b.w, b.h]]), ...(L.logic ? [[LOGIC, [L.logic.x, L.logic.y, L.logic.w, L.logic.h]]] : [])]), p: Object.fromEntries(L.ports.map(p => [p.side + p.key, p.y])) });
+
+function arrange(L, P) {
+  const boxes = L.boxes.map(b => ({ ...b })), logic = L.logic && { ...L.logic }, ports = L.ports.map(p => ({ ...p, y: P.p[p.side + p.key] ?? p.y }));
+  const known = [], fresh = [];
+  for (const [o, key] of [...boxes.map(b => [b, b.b.path]), ...(logic ? [[logic, LOGIC]] : [])]) {
+    const q = P.b[key];
+    if (q) { o.x = q[0]; o.y = q[1]; known.push([o, q]); } else fresh.push(o);
+  }
+  // 고정한 뒤 펼쳐서 커진 블록은 오른쪽과 아래에 있던 것들을 그만큼 민다.
+  const up = v => Math.max(0, Math.ceil(v / GRID) * GRID);
+  for (const [o, q] of known) {
+    const r = o.x + q[2], b = o.y + q[3], dw = up(o.w - q[2]), dh = up(o.h - q[3]);
+    for (const [n] of known) if (n !== o) { if (n.x >= r) n.x += dw; if (n.y >= b) n.y += dh; }
+    if (dh) for (const p of ports) if (p.y >= b) p.y += dh;
+  }
+  const put = known.map(k => k[0]);
+  for (const o of fresh) { [o.x, o.y] = freeSpot(o, put); put.push(o); }
+  for (const side of ['W', 'E']) { let y = -99; for (const p of ports.filter(p => p.side === side).sort((a, b) => a.y - b.y)) y = p.y = Math.max(p.y, y + 15); }
+  const lab = Math.max(0, ...ports.filter(p => p.side === 'E' && p.lx != null).map(p => p.lw));
+  const W = Math.max(L.w, ...put.map(o => o.x + o.w + 66 + lab)), H = Math.max(L.h, ...put.map(o => o.y + o.h + 30), ...ports.map(p => p.y + 22)), gw = W - L.w;
+  for (const p of ports) if (p.side === 'E' && p.lx != null) p.lx += gw;
+
+  // 양 끝이 똑같이 움직였고 다른 블록에 걸리지 않는 선은 원래 경로를 쓰고, 나머지만 다시 긋는다.
+  const by = new Map(L.ports.map((p, i) => [p.key, i]));
+  const ref = (q, pt) => {
+    if (q.b === -1) { const i = by.get(q.p.key), p = ports[i]; return { x: p.side === 'W' ? p.lx + p.lw : p.lx, y: p.y, dx: p.side === 'E' ? gw : 0, dy: p.y - L.ports[i].y, dir: p.side === 'W' ? 1 : -1, id: '-1/' + q.p.key }; }
+    const a = q.b === -2 ? L.logic : L.boxes[q.b], o = q.b === -2 ? logic : boxes[q.b], dx = o.x - a.x, dy = o.y - a.y, west = Math.abs(pt[0] - a.x) < Math.abs(pt[0] - a.x - a.w);
+    return { x: west ? o.x : o.x + o.w, y: pt[1] + dy, dx, dy, dir: west ? -1 : 1, o, id: q.b + '/' + q.p.key + (o.detail ? '/' + pt[1] : '') };
+  };
+  const hit = pts => pts.some((p, i) => { if (!i) return false; const q = pts[i - 1], x0 = Math.min(p[0], q[0]), x1 = Math.max(p[0], q[0]), y0 = Math.min(p[1], q[1]), y1 = Math.max(p[1], q[1]); return put.some(o => x0 < o.x + o.w - 1 && x1 > o.x + 1 && y0 < o.y + o.h - 1 && y1 > o.y + 1); });
+  const lines = L.lines.map(e => ({ ...e })), todo = [], kept = [];
+  for (const e of lines) {
+    const a = ref(e.a, e.pts[0]), b = ref(e.b, e.pts.at(-1)), mv = ([x, y]) => [x + a.dx, y + a.dy];
+    if (Math.abs(a.dx - b.dx) < .01 && Math.abs(a.dy - b.dy) < .01) { const q = e.pts.map(mv); if (!hit(q)) { e.pts = q; e.dots = e.dots.map(mv); e.bb = bounds(q); kept.push({ e, a, b }); continue; } }
+    todo.push({ e, a, b });
+  }
+  // 옮긴 블록에서는 선이 붙는 자리를 상대 쪽 높이 순서로 다시 정한다. 높이가 맞으면 곧게 이어진다.
+  for (const o of boxes) {
+    if (!o.detail) continue;
+    for (const dir of [-1, 1]) {
+      const q = todo.flatMap(t => [t.a.o === o && t.a.dir === dir && (t.a.dx || t.a.dy) ? [t.a, t.b] : null, t.b.o === o && t.b.dir === dir && (t.b.dx || t.b.dy) ? [t.b, t.a] : null]).filter(Boolean).sort((m, n) => m[1].y - n[1].y);
+      const gap = Math.min(15, (o.h - 12) / Math.max(1, q.length)), lo = o.y + 8, hi = o.y + o.h - 8;
+      q.forEach(([m, n], i) => { m.y = n.y > lo && n.y < hi ? n.y : o.y + o.h * (i + 1) / (q.length + 1); if (i) m.y = Math.max(m.y, q[i - 1][0].y + gap); });
+      for (let i = q.length - 1, lim = hi; i >= 0; i--) { q[i][0].y = Math.min(q[i][0].y, lim); lim = q[i][0].y - gap; }
+    }
+  }
+  if (todo.length) routeAll(todo, kept, put, W, H);
+  return { ...L, w: W, h: H, boxes, logic, ports, lines, labs: null };
+}
+const bounds = q => [Math.min(...q.map(p => p[0])), Math.min(...q.map(p => p[1])), Math.max(...q.map(p => p[0])), Math.max(...q.map(p => p[1]))];
+const tidy = q => q.filter((p, i) => { if (!i || i === q.length - 1) return true; const a = q[i - 1], b = q[i + 1]; return !(Math.abs(a[0] - p[0]) < .01 && Math.abs(p[0] - b[0]) < .01 || Math.abs(a[1] - p[1]) < .01 && Math.abs(p[1] - b[1]) < .01); });
+// 장애물을 보지 않는 꺾은선. 끄는 동안의 미리보기와 시간이 모자랄 때 쓴다.
+function plain(a, b) {
+  const x1 = a.x + a.dir * 16, x2 = b.x + b.dir * 16, m = a.dir === b.dir ? (a.dir > 0 ? Math.max(x1, x2) : Math.min(x1, x2)) : a.dir > 0 === x1 <= x2 ? (x1 + x2) / 2 : null, my = (a.y + b.y) / 2;
+  return tidy(m != null ? [[a.x, a.y], [m, a.y], [m, b.y], [b.x, b.y]] : [[a.x, a.y], [x1, a.y], [x1, my], [x2, my], [x2, b.y], [b.x, b.y]]);
+}
+
+// 블록을 피해 가는 직각 배선 (A*). 격자선은 블록과 선 끝 근처에만 둔다.
+function routeAll(todo, kept, obs, W, H) {
+  const X = new Set(), Y = new Set(), reach = obs.length > 60 ? 3 : 6;
+  const add = (set, v, max, min) => { v = snapTo(v); if (v >= min && v <= max) set.add(v); };
+  for (const o of obs) for (let i = -reach; i <= reach; i++) for (const [v, z] of [[o.x, 0], [o.x + o.w, 0], [o.y, 1], [o.y + o.h, 1]]) add(z ? Y : X, v + i * GRID, (z ? H : W) - GRID, z ? HEAD + 6 : GRID);
+  const stub = q => { q.gx = (q.dir > 0 ? Math.ceil((q.x + 12) / GRID) : Math.floor((q.x - 12) / GRID)) * GRID; q.gy = q.y; };
+  for (const t of todo) for (const q of [t.a, t.b]) { stub(q); X.add(q.gx); Y.add(q.gy); }
+  // 같은 포트에서 나가는 선끼리는 겹쳐 가다가 갈라져도 된다.
+  const uses = new Map(), ids = new Map(), trees = new Map(); for (const t of [...todo, ...kept]) for (const q of [t.a, t.b]) uses.set(q.id, (uses.get(q.id) || 0) + 1);
+  const hubOf = ({ a, b }) => uses.get(a.id) > 1 ? a.id : uses.get(b.id) > 1 ? b.id : null, live = new Set(todo.map(hubOf));
+  for (const t of kept) if (live.has(t.hub = hubOf(t)) && t.hub) for (const [x, y] of t.e.pts) { X.add(x); Y.add(y); }
+  const xs = [...X].sort((a, b) => a - b), ys = [...Y].sort((a, b) => a - b), nx = xs.length, ny = ys.length, N = nx * ny;
+  const xi = new Map(xs.map((v, i) => [v, i])), yi = new Map(ys.map((v, i) => [v, i]));
+  const low = (a, v) => { let l = 0, h = a.length; while (l < h) { const m = l + h >> 1; a[m] < v ? l = m + 1 : h = m; } return l; };
+  const wall = new Uint8Array(N), oh = new Int32Array(N), ov = new Int32Array(N);
+  // 1: 블록 안, 2: 블록에 바싹 붙은 자리(되도록 피한다)
+  for (const [mx, my, v] of [[11, 8, 2], [5, 5, 1]]) for (const o of obs) for (let j = low(ys, o.y - my); j < ny && ys[j] <= o.y + o.h + my; j++) for (let i = low(xs, o.x - mx); i < nx && xs[i] <= o.x + o.w + mx; i++) if (wall[j * nx + i] !== 1) wall[j * nx + i] = v;
+  // 선이 지나는 칸을 적는다. 바로 옆 칸도 막아 두 선이 거의 붙어 가지 않게 한다.
+  const put = (a, n, id) => { a[n] = a[n] && a[n] !== id ? -1 : id; };
+  const mark = (pts, id) => {
+    for (let i = 1; i < pts.length; i++) {
+      const [a, b] = [pts[i - 1], pts[i]], h = Math.abs(a[1] - b[1]) < Math.abs(a[0] - b[0]), z = h ? 0 : 1;
+      const [along, across, lim] = h ? [xs, ys, nx] : [ys, xs, ny], v = a[1 - z], p0 = Math.min(a[z], b[z]), p1 = Math.max(a[z], b[z]);
+      for (let r = low(across, v - 6.9); r < across.length && across[r] < v + 6.9; r++) for (let q = low(along, p0 - .01); q < lim - 1 && along[q] < p1 - .01; q++) put(h ? oh : ov, h ? r * nx + q : q * nx + r, Math.abs(across[r] - v) < .5 ? id : -1);
+    }
+  };
+  let own = 0;
+  const idOf = hub => { let id = hub && ids.get(hub); if (!id) { id = ++own; if (hub) ids.set(hub, id); } return id; };
+  const from0 = (hub, a, pts) => hub === a.id ? pts : [...pts].reverse();
+  for (const { e, a, hub } of kept) { mark(e.pts, idOf(hub)); if (hub) trees.set(hub, [...(trees.get(hub) || []), from0(hub, a, e.pts)]); }
+  const g = new Float32Array(2 * N), from = new Int32Array(2 * N), seenAt = new Int32Array(2 * N), shut = new Int32Array(2 * N); let round = 0;
+  const heapK = [], heapV = [];
+  const push = (k, v) => { let i = heapK.length; heapK.push(k); heapV.push(v); while (i) { const p = i - 1 >> 1; if (heapK[p] <= k) break; heapK[i] = heapK[p]; heapV[i] = heapV[p]; i = p; } heapK[i] = k; heapV[i] = v; };
+  const pop = () => {
+    const top = heapV[0], k = heapK.pop(), v = heapV.pop(), n = heapK.length;
+    if (n) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && heapK[c + 1] < heapK[c]) c++; if (heapK[c] >= k) break; heapK[i] = heapK[c]; heapV[i] = heapV[c]; i = c; } heapK[i] = k; heapV[i] = v; }
+    return top;
+  };
+  const BEND = 30;
+  const find = (a, b, id) => {
+    const sx = xi.get(a.gx), sy = yi.get(a.gy), tx = xi.get(b.gx), ty = yi.get(b.gy), s = sy * nx + sx, t = ty * nx + tx, far = n => { const x = Math.abs(xs[n % nx] - b.gx), y = Math.abs(ys[n / nx | 0] - b.gy); return x + y + (y ? BEND : 0); };
+    round++; heapK.length = heapV.length = 0;
+    g[2 * s] = 0; from[2 * s] = -1; seenAt[2 * s] = round; push(far(s), 2 * s);
+    while (heapK.length) {
+      const u = pop(); if (shut[u] === round) continue; shut[u] = round;
+      const n = u >> 1, d = u & 1, c = n % nx, r = n / nx | 0;
+      if (n === t && !d) { const path = []; for (let q = u; q >= 0; q = from[q]) { const m = q >> 1; path.push([xs[m % nx], ys[m / nx | 0]]); } return path.reverse(); }
+      const go = (m, nd, seg, len, own) => {
+        if (n === s && !nd && Math.sign(m - n) === -a.dir || m === t && !nd && Math.sign(m - n) === b.dir) return;
+        const v = 2 * m + nd, busy = own[seg], side = nd ? oh[m] || c && oh[m - 1] : ov[m] || m >= nx && ov[m - nx];
+        const w = g[u] + len * (busy === id ? .5 : busy ? 7 : 1) + (busy && busy !== id ? 25 : 0) + (nd !== d ? BEND : 0) + (side && side !== id ? 9 : 0) + (wall[m] === 1 ? 400 + 20 * len : wall[m] ? 2 * len : 0);
+        if (seenAt[v] !== round || w < g[v] - 1e-3) { g[v] = w; from[v] = u; seenAt[v] = round; push(w + far(m) * (busy === id ? .5 : 1), v); }
+      };
+      if (n === t) { const v = 2 * n; if (seenAt[v] !== round || g[u] + BEND < g[v]) { g[v] = g[u] + BEND; from[v] = u; seenAt[v] = round; push(g[v], v); } }
+      if (c + 1 < nx) go(n + 1, 0, n, xs[c + 1] - xs[c], oh);
+      if (c) go(n - 1, 0, n - 1, xs[c] - xs[c - 1], oh);
+      if (r + 1 < ny) go(n + nx, 1, n, ys[r + 1] - ys[r], ov);
+      if (r) go(n - nx, 1, n - nx, ys[r] - ys[r - 1], ov);
+    }
+    return null;
+  };
+  todo.sort((m, n) => Math.abs(m.a.x - m.b.x) + Math.abs(m.a.y - m.b.y) - Math.abs(n.a.x - n.b.x) - Math.abs(n.a.y - n.b.y));
+  for (const t of todo) { t.id = idOf(hubOf(t)); for (const q of [t.a, t.b]) mark([[q.x, q.y], [q.gx, q.gy]], t.id); }   // 포트 앞자리는 미리 맡아 둔다
+  const until = performance.now() + 1500;
+  for (const t of todo) {
+    const { e, a, b } = t, hub = hubOf(t), id = t.id;
+    const q = performance.now() < until ? find(a, b, id) : null;
+    let pts;
+    if (!q) pts = plain(a, b);
+    else {
+      mark(q, id);
+      const c = q.filter((p, i) => !i || p[0] !== q[i - 1][0] || p[1] !== q[i - 1][1]);
+      if (c.every(p => p[1] === a.gy)) pts = Math.abs(a.y - b.y) < .01 ? [[a.x, a.y], [b.x, b.y]] : [[a.x, a.y], [(a.gx + b.gx) / 2, a.y], [(a.gx + b.gx) / 2, b.y], [b.x, b.y]];
+      else {
+        const z = tidy(c), n = z.length;   // 격자에 맞춘 첫 줄과 끝 줄을 포트의 실제 높이로 되돌린다
+        const y0 = z[0][1], y1 = z[n - 1][1]; for (let i = 0; i < n && z[i][1] === y0; i++) z[i] = [z[i][0], a.y]; for (let i = n - 1; i > 0 && z[i][1] === y1; i--) z[i] = [z[i][0], b.y];
+        pts = tidy([[a.x, a.y], ...z, [b.x, b.y]]);
+      }
+    }
+    e.pts = pts; e.bb = bounds(pts); e.dots = [];
+    if (hub) { const p = from0(hub, a, pts), t = trees.get(hub) || []; const d = t.map(o => split2(o, p)).filter(Boolean).sort((m, n) => n[2] - m[2])[0]; if (d) e.dots = [[d[0], d[1]]]; t.push(p); trees.set(hub, t); }
+  }
+}
+// 같은 점에서 시작한 두 꺾은선이 갈라지는 점
+function split2(p, q) {
+  let len = 0;
+  for (let i = 1; i < Math.min(p.length, q.length); i++) {
+    const [a, b, c] = [p[i - 1], p[i], q[i]], u = [b[0] - a[0], b[1] - a[1]], v = [c[0] - a[0], c[1] - a[1]];
+    if (Math.abs(u[0] * v[1] - u[1] * v[0]) > .5 || u[0] * v[0] + u[1] * v[1] <= 0) return len > 1 ? [...a, len] : null;
+    const lu = Math.abs(u[0]) + Math.abs(u[1]), lv = Math.abs(v[0]) + Math.abs(v[1]);
+    if (Math.abs(lu - lv) > .5) return [...(lu < lv ? b : c), len + Math.min(lu, lv)];
+    len += lu;
+  }
+  return null;
 }
 
 /* ---------- 화면 상태 ---------- */
@@ -437,13 +616,13 @@ function paint() {
 // 크게 확대하면 화면 밖 좌표가 아주 커져 캔버스의 정밀도를 넘는다. 가로세로 선뿐이라 화면 밖에서 잘라도 그림은 같다.
 const cx = v => Math.max(-9999, Math.min(VW + 9999, v)), cy = v => Math.max(-9999, Math.min(VH + 9999, v));
 const box = (x, y, w, h) => [cx(x), cy(y), cx(x + w) - cx(x), cy(y + h) - cy(y)];
-const G = () => Math.max(1, V.k);        // 1배보다 확대하면 선 굵기와 여백도 같은 비율로 커진다
+const G = () => Math.max(1, V.k);        // 1배보다 확대하면 여백도 글자와 같은 비율로 커진다
 const seen = (x, y, w, h) => x < VW && y < VH && x + w > 0 && y + h > 0;
 
 function toggleButton(x, y, s, plus, act) {
   if (exporting) return;
-  ctx.fillStyle = C.bg; ctx.strokeStyle = C.boxS; ctx.lineWidth = Math.max(1, s / 16); ctx.beginPath(); ctx.arc(x, y, s / 2, 0, 7); ctx.fill(); ctx.stroke();
-  ctx.lineWidth = Math.max(1.2, s / 11); ctx.beginPath();
+  ctx.fillStyle = C.bg; ctx.strokeStyle = C.boxS; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, s / 2, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.lineWidth = 1.4; ctx.beginPath();
   ctx.moveTo(x - s * .24, y); ctx.lineTo(x + s * .24, y);
   if (plus) { ctx.moveTo(x, y - s * .24); ctx.lineTo(x, y + s * .24); }
   ctx.stroke();
@@ -462,12 +641,13 @@ function groupHit(p, path, x, y, w) {
   hits.push({ x, y: y - 8 * V.k, w, h: 16 * V.k, cursor: 'pointer', tip: p.closed ? 'Click to expand this port group' : 'Click to collapse this port group', act: () => toggle(S.groups, path + SEP + SEP + p.group, path) });
 }
 
-const lineW = bus => O.simple ? Math.max(.9, (V.k < 1 ? V.k + .4 : 1.4 * V.k) * (bus ? 1.7 : 1)) : bus ? Math.max(1.1, 2.4 * V.k) : Math.max(.6, 1.1 * V.k);
+// 선과 테두리, 화살촉은 확대 배율과 상관없이 화면에서 늘 같은 굵기다.
+const lineW = bus => bus ? 2.1 : 1.2;
 // 선의 마지막 점에 붙일 화살촉. 선이 화살촉을 뚫고 나오지 않도록 q의 끝점을 화살촉 뒤쪽으로 당긴다.
 function arrow(q, lw, inset) {
   const [ax, ay] = q.at(-2), [bx, by] = q.at(-1), dx = Math.sign(bx - ax), dy = dx ? 0 : Math.sign(by - ay);
   const X = bx - dx * inset, Y = by - dy * inset, room = Math.abs(bx - ax) + Math.abs(by - ay) - inset;
-  const len = Math.min((8 * G() + lw * 2.2) * Math.min(1, Math.max(.45, V.k)), Math.max(3, room * .85)), half = Math.max(len * .36, lw * 1.2);
+  const len = Math.min((8 + lw * 2.2) * Math.min(1, Math.max(.45, V.k)), Math.max(3, room * .85)), half = Math.max(len * .36, lw * 1.2);
   q[q.length - 1] = [X - dx * len * .8, Y - dy * len * .8];
   return [X, Y, dx, dy, len, half];
 }
@@ -496,11 +676,18 @@ function busLabels(L) {
       const slash = [x - 3, y - 5, x + 3, y + 5], text = side ? [x + 6, y - 5, x + 8 + tw, y + 5] : [x + 4, y - 12, x + 6 + tw, y - 2];
       const hit = r => boxes.some(b => cross(r, b, 1)) || put.some(b => cross(r, b, 2));
       if (hit(slash) || hit(text) || !many && segs.some(o => o[4] !== n && (cross(slash, o, 0) || cross(text, o, 0)))) continue;
-      put.push(slash, text); out.push({ x, y, t, side });
+      put.push(slash, text); out.push({ x, y, t, side, n });
       return;
     }
   });
   return out;
+}
+// 블록을 끄는 동안 맞춰질 격자를 점으로 보여준다.
+function dots(x, y, w, h) {
+  let s = GRID * V.k; while (s < 9) s *= 2;
+  ctx.fillStyle = C.dim; ctx.globalAlpha = .45;
+  for (let a = x + Math.ceil(Math.max(0, -x) / s) * s; a < Math.min(VW, x + w); a += s) for (let b = y + Math.ceil(Math.max(0, -y) / s) * s; b < Math.min(VH, y + h); b += s) ctx.fillRect(a - .6, b - .6, 1.2, 1.2);
+  ctx.globalAlpha = 1;
 }
 function container(L, x, y, depth, info) {
   const k = V.k, w = L.w * k, h = L.h * k;
@@ -509,9 +696,10 @@ function container(L, x, y, depth, info) {
   const m = D.modules[L.mod], on = sel && sel.path === L.path;
   const back = O.color === 'type' && depth && m.ty ? pale(KIND()[m.ty]) : C.cont[depth % 2], g = G();
   ctx.fillStyle = back; ctx.fillRect(...box(x, y, w, h));
-  ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = (on ? 2.5 : depth ? 1.2 : 2) * g; ctx.strokeRect(...box(x, y, w, h));
+  ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 : depth ? 1.2 : 2; ctx.strokeRect(...box(x, y, w, h));
   hits.push({ x, y, w, h, node: { path: L.path, mod: L.mod }, bg: true });
 
+  if (drag?.mv?.L === L) dots(x, y, w, h);
   const pa = smooth(4.5, 8.5, 10 * k), net = hl && hl.get(L.path);
   const strong = [];
   const mine = q => sel && q.b >= 0 && L.boxes[q.b].b.path === sel.path;
@@ -519,14 +707,14 @@ function container(L, x, y, depth, info) {
     const cdc = O.color === 'clk' && e.cdc.length;
     const col = lit ? C.acc : cdc ? C.crit : e.role === 'c' ? C.clk : e.role === 'r' ? C.rst : e.bits > 1 ? C.bus : C.wire;
     ctx.strokeStyle = col; ctx.globalAlpha = lit ? 1 : hl ? .18 : lerp(.55, 1, smooth(.15, .5, k));
-    const lw = lineW(e.bits > 1) + (lit ? .8 * g : 0), inset = O.simple ? 0 : 2 * k * pa, q = e.pts.map(([a, b]) => [x + a * k, y + b * k]);
+    const lw = lineW(e.bits > 1) + (lit ? .8 : 0), inset = O.simple ? 0 : 2 * k * pa, q = e.pts.map(([a, b]) => [x + a * k, y + b * k]);
     ctx.lineWidth = lw;
     const heads = [];
     if (k > .25) { if (e.toB && e.b.b !== -1) heads.push(arrow(q, lw, inset)); if (e.toA && e.a.b !== -1) { q.reverse(); heads.push(arrow(q, lw, inset)); } }
-    if (cdc) ctx.setLineDash([7 * g, 4 * g]);
+    if (cdc) ctx.setLineDash([7, 4]);
     ctx.beginPath(); q.forEach(([a, b], i) => i ? ctx.lineTo(cx(a), cy(b)) : ctx.moveTo(cx(a), cy(b))); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = col; heads.forEach(head);
-    if (k > .4) for (const [a, b] of e.dots) if (seen(x + a * k - 9 * g, y + b * k - 9 * g, 18 * g, 18 * g)) { ctx.beginPath(); ctx.arc(x + a * k, y + b * k, lw * .7 + 1.3 * g, 0, 7); ctx.fill(); }
+    if (k > .4) for (const [a, b] of e.dots) if (seen(x + a * k - 9, y + b * k - 9, 18, 18)) { ctx.beginPath(); ctx.arc(x + a * k, y + b * k, lw * .7 + 1.3, 0, 7); ctx.fill(); }
     ctx.globalAlpha = 1;
   };
   for (const e of L.lines) {
@@ -544,7 +732,7 @@ function container(L, x, y, depth, info) {
       const ex = x + (west ? p.lx + p.lw : p.lx) * k;
       const lit = net && p.m.some(i => net.has(L.md.ports[i].net));
       ctx.strokeStyle = lit ? C.acc : p.role === 'c' ? C.clk : p.role === 'r' ? C.rst : p.w > 1 ? C.bus : C.wire;
-      ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.55, 1, smooth(.15, .5, k)); ctx.lineWidth = lineW(p.w > 1) + (lit ? .8 * g : 0);
+      ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.55, 1, smooth(.15, .5, k)); ctx.lineWidth = lineW(p.w > 1) + (lit ? .8 : 0);
       const q = [[ex, py], [bx, py]], hd = p.tip && k > .25 && arrow(q, ctx.lineWidth, 0);
       ctx.beginPath(); ctx.moveTo(cx(q[0][0]), cy(q[0][1])); ctx.lineTo(cx(q[1][0]), cy(q[1][1])); ctx.stroke();
       if (hd) { ctx.fillStyle = ctx.strokeStyle; head(hd); }
@@ -557,7 +745,7 @@ function container(L, x, y, depth, info) {
     groupHit(p, L.path, west ? tx : tx - tw, py, tw);
   }
   if (L.logic) {
-    const g = L.logic, g0 = G(); ctx.fillStyle = C.black; ctx.strokeStyle = C.boxS; ctx.lineWidth = g0; ctx.setLineDash([4 * g0, 3 * g0]);
+    const g = L.logic; ctx.fillStyle = C.black; ctx.strokeStyle = C.boxS; ctx.lineWidth = 1.2; ctx.setLineDash([4, 3]);
     ctx.fillRect(x + g.x * k, y + g.y * k, g.w * k, g.h * k); ctx.strokeRect(x + g.x * k, y + g.y * k, g.w * k, g.h * k); ctx.setLineDash([]);
     label('Logic', x + (g.x + g.w / 2) * k, y + (g.y + g.h / 2) * k, 12 * k, C.dim, 'center', false, smooth(5, 8, 12 * k));
   }
@@ -571,7 +759,7 @@ function container(L, x, y, depth, info) {
     // 논문 도면의 버스 표기: 선을 가로지르는 사선과 그 옆의 비트 수
     const px = x + lx * k, py = y + ly * k;
     if (!seen(px - 60 * g, py - 20 * g, 120 * g, 40 * g)) continue;
-    ctx.globalAlpha = la; ctx.strokeStyle = C.wire; ctx.lineWidth = Math.max(.8, 1.1 * k);
+    ctx.globalAlpha = la; ctx.strokeStyle = C.wire; ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.moveTo(px - 3 * k, py + 5 * k); ctx.lineTo(px + 3 * k, py - 5 * k); ctx.stroke(); ctx.globalAlpha = 1;
     label(t, px + (side ? 7 : 5) * k, py - (side ? 0 : 7) * k, 10 * k, C.text, 'left', false, la);
   }
@@ -582,6 +770,7 @@ function container(L, x, y, depth, info) {
     const tx = Math.max(x, Math.min(0, x + w - tw - 50 * u));
     ctx.globalAlpha = .93; ctx.fillStyle = back; ctx.fillRect(...box(tx + 2 * u, ty + 2 * u, Math.min(w - 4 * u, tw + 48 * u), hh - 3 * u)); ctx.globalAlpha = 1;
     label(tp.t, tx + 12 * u, ty + hh / 2, tp.px, C.text, 'left', true);
+    if (depth) hits.push({ x: tx, y: ty, w: Math.min(w, tw + 48 * u), h: hh, node: { path: L.path, mod: L.mod }, bg: true, grip: true, tip: 'Drag to move' });
     if (depth) toggleButton(tx + tw + 28 * u, ty + hh / 2, pin ? 16 : Math.max(13, 16 * k), false, () => toggle(S.open, L.path, L.path));
   }
 }
@@ -598,8 +787,8 @@ function solid(o, x, y) {
   const m = D.modules[b.mod], on = sel && sel.path === b.path, black = m.k === 'b';
   const frame = (dx, dy) => { const q = box(x + dx, y + dy, w, h); ctx.fillRect(...q); ctx.strokeRect(...q); }, g = G();
   const heat = O.color === 'ff' && heatFill(ffOf(b)), ink = heat ? heat.ink : C.text, dim = heat ? heat.ink : C.dim, link = heat ? heat.ink : C.acc;
-  ctx.fillStyle = heat ? heat.fill : O.color === 'type' && m.ty ? KIND()[m.ty] : black ? C.black : C.box; ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 * g : Math.max(.7, 1.2 * k);
-  if (black) ctx.setLineDash([5 * g, 3 * g]);
+  ctx.fillStyle = heat ? heat.fill : O.color === 'type' && m.ty ? KIND()[m.ty] : black ? C.black : C.box; ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 : 1.2;
+  if (black) ctx.setLineDash([5, 3]);
   if (b.stack) { const d = Math.max(5 * k, Math.min(5, 5 * k + 1)); frame(d * 2, d * 2); frame(d, d); }
   frame(0, 0); ctx.setLineDash([]);
   hits.push({ x, y, w, h, node: b });
@@ -729,17 +918,67 @@ function hitAt(x, y) {
   }
   return null;
 }
-let drag = null;
-cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); drag = { x: e.offsetX, y: e.offsetY, vx: V.x, vy: V.y, moved: false }; anim++; });
+let drag = null, space = false;
+// 잡은 자리에 있는 옮길 수 있는 블록. 화면을 거의 채운 블록은 화면 이동으로 남겨 둔다.
+function grabAt(x, y) {
+  for (let i = hits.length - 1; i >= 0; i--) {
+    const h = hits[i]; if (!h.node || x < h.x || y < h.y || x > h.x + h.w || y > h.y + h.h) continue;
+    if (h.node.path === root.path || h.bg && !h.grip || !h.grip && (h.w > VW * .8 || h.h > VH * .8)) return null;
+    let L = root; for (;;) { const b = L.boxes.find(b => h.node.path === b.b.path || h.node.path.startsWith(b.b.path + SEP)); if (!b) return null; if (b.b.path === h.node.path) return { L, b }; if (!b.inner) return null; L = b.inner; }
+  }
+  return null;
+}
+function startMove({ L, b }) {
+  const i = L.boxes.indexOf(b), own = L.lines.filter(e => e.a.b === i || e.b.b === i), labs = L.labs;
+  if (labs) L.labs = labs.filter(l => !own.includes(L.lines[l.n]));
+  return { L, b, i, x: b.x, y: b.y, labs, own: own.map(e => [e, e.pts, e.bb, e.dots]) };
+}
+function moveTo(m, x, y) {
+  const { b, i } = m; if (b.x === x && b.y === y) return;
+  b.x = x; b.y = y;
+  for (const [e, pts] of m.own) {
+    const end = (q, p) => { const o = q.b === i, dx = o ? x - m.x : 0, dy = o ? y - m.y : 0, k = q.b === -2 ? m.L.logic : m.L.boxes[q.b]; return { x: p[0] + dx, y: p[1] + dy, dir: k ? (Math.abs(p[0] + dx - k.x) < 1 ? -1 : 1) : q.p.side === 'W' ? 1 : -1 }; };
+    e.pts = plain(end(e.a, pts[0]), end(e.b, pts.at(-1))); e.bb = bounds(e.pts); e.dots = [];
+  }
+}
+const endMove = m => { m.b.x = m.x; m.b.y = m.y; m.L.labs = m.labs; for (const [e, pts, bb, d] of m.own) { e.pts = pts; e.bb = bb; e.dots = d; } };
+const drop = (m, x, y) => busy('Routing…', async () => {
+  const { L, b } = m, path = b.b.path, at = locate(path); endMove(m);
+  past.push(new Map(S.pos)); if (past.length > 100) past.shift();
+  // 안쪽을 옮겨도 바깥 배치가 흔들리지 않도록 상위도 함께 고정한다.
+  for (let q = root; ; q = q.boxes.find(o => L.path === o.b.path || L.path.startsWith(o.b.path + SEP)).inner) { S.pos.set(q.path, capture(q)); if (q === L) break; }
+  const P = S.pos.get(L.path), all = Object.entries(P.b).filter(([k]) => k !== path).map(([, [x, y, w, h]]) => ({ x, y, w, h }));
+  const [nx, ny] = freeSpot({ x, y, w: b.w, h: b.h }, all); P.b[path] = [nx, ny, b.w, b.h];
+  // 왼쪽이나 위로 벗어나면 나머지를 밀어 자리를 만든다.
+  const lx = Math.max(26, ...L.ports.filter(p => p.side === 'W' && p.lx != null).map(p => p.lx + p.lw + 40)), up = v => Math.max(0, Math.ceil(v / GRID) * GRID), dx = up(lx - nx), dy = up(HEAD + 16 - ny);
+  if (dx || dy) { for (const q of Object.values(P.b)) { q[0] += dx; q[1] += dy; } for (const k in P.p) P.p[k] += dy; }
+  if (!await relayout()) return;
+  const to = locate(path); V.x += (at.x + (nx - x) - to.x) * V.k; V.y += (at.y + (ny - y) - to.y) * V.k; draw(); arranged();
+});
+const arranged = () => { $('bAuto').hidden = !S.pos.size; };
+async function undo() {
+  if (!past.length || drag) return;
+  S.pos = past.pop(); await busy('Laying out…', relayout); draw(); arranged();
+}
+$('bAuto').onclick = () => busy('Laying out…', async () => { past.push(S.pos); S.pos = new Map(); await relayout(); fit(); arranged(); });
+cv.addEventListener('pointerdown', e => {
+  if (drag) return;
+  cv.setPointerCapture(e.pointerId); anim++;
+  drag = { x: e.offsetX, y: e.offsetY, vx: V.x, vy: V.y, moved: false, grab: root && !e.button && !space && !busyN ? grabAt(e.offsetX, e.offsetY) : null };
+});
+cv.addEventListener('contextmenu', e => e.preventDefault());
 cv.addEventListener('pointermove', e => {
   if (drag) {
     const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
-    if (drag.moved) { V.x = drag.vx + dx; V.y = drag.vy + dy; cv.style.cursor = 'grabbing'; $('tip').hidden = true; draw(); }
-    return;
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 4) { drag.moved = true; if (drag.grab) drag.mv = startMove(drag.grab); }
+    if (!drag.moved) return;
+    const m = drag.mv; $('tip').hidden = true;
+    if (m) { moveTo(m, snapTo(m.x + dx / V.k), snapTo(m.y + dy / V.k)); cv.style.cursor = 'move'; }
+    else { V.x = drag.vx + dx; V.y = drag.vy + dy; cv.style.cursor = 'grabbing'; }
+    draw(); return;
   }
   const h = hitAt(e.offsetX, e.offsetY), tip = $('tip');
-  cv.style.cursor = h && (h.act || h.edge || (h.node && !h.bg)) ? 'pointer' : 'grab';
+  cv.style.cursor = h?.grip ? 'move' : h && (h.act || h.edge || (h.node && !h.bg)) ? 'pointer' : 'grab';
   let t = '';
   if (h?.edge) t = h.edge.all.slice(0, 8).map(n => { const q = h.L.md.nets[n]; return q[0] + (q[1] > 1 ? ` [${q[1]}b]` : ''); }).join('\n') + (h.edge.all.length > 8 ? `\n+${h.edge.all.length - 8} more` : '') + (h.edge.cdc.length ? `\nCDC candidates: ${h.edge.cdc.length}` : '');
   else if (h?.tip) t = h.tip;
@@ -748,7 +987,8 @@ cv.addEventListener('pointermove', e => {
 });
 cv.addEventListener('pointerup', e => {
   const d = drag; drag = null; cv.style.cursor = 'grab'; $('tip').hidden = true;
-  if (!d || d.moved) return;
+  if (d?.mv) { const { x, y } = d.mv.b; if (x === d.mv.x && y === d.mv.y) { endMove(d.mv); draw(); } else drop(d.mv, x, y); return; }
+  if (!d || d.moved || e.button) return;
   const h = hitAt(e.offsetX, e.offsetY);
   if (h?.act) return h.act();
   if (h?.edge) { hl = trace(h.L.path, h.edge.all); sel = null; showEdge(h.L, h.edge); }
@@ -756,11 +996,12 @@ cv.addEventListener('pointerup', e => {
   else { sel = hl = null; $('side').hidden = true; }
   draw(); syncTree();
 });
-cv.addEventListener('pointercancel', () => { drag = null; });
+const cancelDrag = () => { if (drag?.mv) endMove(drag.mv); drag = null; draw(); };
+cv.addEventListener('pointercancel', cancelDrag);
 cv.addEventListener('pointerleave', () => { $('tip').hidden = true; });
 cv.addEventListener('dblclick', e => { const h = hitAt(e.offsetX, e.offsetY); if (h?.node) zoomTo(locate(h.node.path)); });
 cv.addEventListener('wheel', e => {
-  e.preventDefault(); anim++;
+  e.preventDefault(); if (drag) return; anim++;
   const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 16 : 1) * (e.ctrlKey ? .01 : .0016)), k = Math.min(1e6, Math.max(1e-4, V.k * f));
   V.x = e.offsetX - (e.offsetX - V.x) * k / V.k; V.y = e.offsetY - (e.offsetY - V.y) * k / V.k; V.k = k; draw();
 }, { passive: false });
@@ -929,10 +1170,15 @@ $('search').onkeydown = e => {
   else if (e.key === 'Escape') e.target.blur();
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const c = $('results').children; c[fi]?.classList.remove('on'); fi = Math.max(0, Math.min(found.length - 1, fi + (e.key === 'ArrowDown' ? 1 : -1))); c[fi]?.classList.add('on'); c[fi]?.scrollIntoView({ block: 'nearest' }); }
 };
+addEventListener('keyup', e => { if (e.key === ' ') space = false; });
+addEventListener('blur', () => { space = false; });
 addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && root && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && !document.querySelector('dialog[open]')) { e.preventDefault(); return undo(); }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || document.querySelector('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === '/') { e.preventDefault(); $('search').focus(); }
   else if (e.key === 'f' || e.key === 'F') fit();
+  else if (e.key === ' ' && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'SUMMARY') { e.preventDefault(); space = true; }
+  else if (e.key === 'Escape' && drag) cancelDrag();
   else if (e.key === 'Escape') { sel = hl = null; $('side').hidden = true; draw(); syncTree(); }
 });
 
@@ -1101,11 +1347,11 @@ $('bPdf').onclick = () => {
 /* ---------- 뷰 저장 ---------- */
 let views = [];
 const viewKey = () => 'views:' + D.root;
-const snap = name => ({ name, top: D.tops[topIdx].n, open: [...S.open], groups: [...S.groups], unstacked: [...S.unstacked], V: { ...V }, w: VW, h: VH, opt: { simple: O.simple, hideClk: O.hideClk, stack: O.stack, group: O.group, hideNc: O.hideNc, logic: O.logic, color: O.color } });
+const snap = name => ({ name, top: D.tops[topIdx].n, open: [...S.open], groups: [...S.groups], unstacked: [...S.unstacked], pos: [...S.pos], V: { ...V }, w: VW, h: VH, opt: { simple: O.simple, hideClk: O.hideClk, stack: O.stack, group: O.group, hideNc: O.hideNc, logic: O.logic, color: O.color } });
 const applyView = v => busy('Opening view…', async () => {
   const t = D.tops.findIndex(x => x.n === v.top); if (t < 0) throw new Error(`Top module ${v.top} is not in the current design`);
-  topIdx = t; $('topSel').value = t; resetState(); S.open = new Set(v.open); S.groups = new Set(v.groups); S.unstacked = new Set(v.unstacked);
-  Object.assign(O, v.opt); syncOptions(); saveOptions(); await relayout(); syncTree();
+  topIdx = t; $('topSel').value = t; resetState(); S.open = new Set(v.open); S.groups = new Set(v.groups); S.unstacked = new Set(v.unstacked); S.pos = new Map((v.pos || []).map(([p, o]) => [p, { ...o, v: ++posV }]));
+  Object.assign(O, v.opt); syncOptions(); saveOptions(); await relayout(); syncTree(); arranged();
   anim++; V = { k: v.V.k, x: v.V.x + (VW - v.w) / 2, y: v.V.y + (VH - v.h) / 2 }; draw();
 });
 function drawViews() {
@@ -1202,7 +1448,7 @@ async function rankDomains() {
   md.doms.forEach(([, , b], i) => { const n = domName(top.n, md, i); t.set(n, (t.get(n) || 0) + b); });
   domains = [...t].filter(x => x[1]).sort((a, b) => b[1] - a[1]);
 }
-const start = () => busy('Laying out…', async () => { const t = D.tops[topIdx].n; S.open.add(t); treeOpen.add(t); await relayout(); syncTree(); fit(); });
+const start = () => busy('Laying out…', async () => { const t = D.tops[topIdx].n; S.open.add(t); treeOpen.add(t); await relayout(); syncTree(); fit(); arranged(); });
 $('topSel').onchange = e => { topIdx = +e.target.value; root = null; $('side').hidden = true; resetState(); start(); };
 $('bFit').onclick = fit;
 $('bFold').onclick = () => { if (!D) return; resetState(); start(); };
