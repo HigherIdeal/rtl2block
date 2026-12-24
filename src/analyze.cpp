@@ -90,6 +90,13 @@ struct Dom {
     std::string name;
     int port = -1;
     uint64_t bits = 0;  // 이 도메인의 FF 비트 (하위 포함)
+    std::string sel;    // 포트가 구조체나 배열이면 그 안의 위치 (예: .clk_main)
+};
+
+// 구조체나 배열에서 골라낸 클럭. net은 base의 sel 부분을 가리킨다.
+struct SubNet {
+    int net, base;
+    std::string sel;
 };
 
 struct Cdc {
@@ -118,6 +125,7 @@ struct Module {
     std::vector<std::vector<int>> portCapture;  // 입력 포트를 받는 FF의 도메인
     std::vector<std::pair<int, int>> portComb;  // 조합 경로 (입력 포트, 출력 포트)
     std::vector<Cdc> cdc;
+    std::vector<SubNet> subs;
     uint64_t uses = 0;  // 선택한 top 아래 인스턴스 수
 };
 
@@ -261,6 +269,7 @@ private:
         std::vector<Seq> captures, launches;
         std::unordered_map<int, std::vector<int>> assignedFrom;
         int virtuals = 0;
+        std::map<std::pair<int, std::string>, int> subNets;
         void flow(const std::vector<int>& from, const std::vector<int>& to) {
             if (from.size() * to.size() <= 16) {
                 for (int a : from) for (int b : to) if (a != b) comb.push_back({a, b});
@@ -354,6 +363,43 @@ private:
             if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
         });
         return out;
+    }
+
+    int subNet(Ctx& c, int base, const std::string& sel) {
+        auto [it, fresh] = c.subNets.try_emplace({base, sel}, int(mods[c.id].nets.size()));
+        if (fresh) {
+            Net n;
+            n.name = mods[c.id].nets[base].name + sel;
+            mods[c.id].nets.push_back(n);
+            c.alias.push_back(it->second);
+        }
+        return it->second;
+    }
+
+    // clocks.clk_main, clk[2] 같은 식이면 해당 부분을 가리키는 net, 아니면 -1
+    int selectedNet(Ctx& c, const Expression& e) {
+        std::string sel;
+        const Expression* p = &strip(e);
+        while (true) {
+            if (p->kind == ExpressionKind::MemberAccess) {
+                auto& m = p->as<MemberAccessExpression>();
+                sel = "." + std::string(m.member.name) + sel;
+                p = &m.value();
+            }
+            else if (p->kind == ExpressionKind::ElementSelect) {
+                auto& x = p->as<ElementSelectExpression>();
+                EvalContext ec(ASTContext(c.body, LookupLocation::max));
+                auto v = x.selector().eval(ec);
+                if (!v.isInteger()) return -1;
+                sel = "[" + v.integer().toString(LiteralBase::Decimal, false) + "]" + sel;
+                p = &x.value();
+            }
+            else break;
+        }
+        if (sel.empty()) return -1;
+        auto sym = p->getSymbolReference();
+        if (!sym || !isSignal(*sym) || isLocalVar(*sym)) return -1;
+        return subNet(c, netFor(c, sym), sel);
     }
 
     static const Expression& strip(const Expression& e) {
@@ -546,7 +592,14 @@ private:
             for (int n : to) mods[c.id].nets[n].logicDrives = true;
             for (int n : from) mods[c.id].nets[n].logicUses = true;
             c.flow(from, to);
-            if (to.size() == 1) c.assignedFrom[to[0]] = from;
+            if (to.size() == 1) {
+                c.assignedFrom[to[0]] = from;
+                if (looksClock(mods[c.id].nets[to[0]].name)) {
+                    int l = selectedNet(c, a.left()), r = selectedNet(c, a.right());
+                    if (l >= 0) c.assignedFrom[l] = r >= 0 ? std::vector<int>{r} : from;
+                    else if (r >= 0) c.assignedFrom[to[0]] = {r};
+                }
+            }
             a.right().visit(self);
         });
         e.visit(v);
@@ -584,6 +637,9 @@ private:
             if (!e) continue;
             // 출력 포트 연결은 "연결식 = 포트" 형태의 대입으로 표현된다.
             auto& x = e->kind == ExpressionKind::Assignment ? e->as<AssignmentExpression>().left() : *e;
+            if (mods[child].ports[it->second].width == 1 &&
+                (mods[child].ports[it->second].role == 'c' || looksClock(std::string(pc->port.name))))
+                if (int n = selectedNet(c, x); n >= 0) out.conns.push_back({it->second, n});
             for (int n : netsIn(c, x)) out.conns.push_back({it->second, n});
         }
         mods[c.id].insts.push_back(std::move(out));
@@ -748,7 +804,11 @@ private:
         }
         if (!clk) clk = &edges[0];
         r.edge = clk->pos ? "posedge" : "negedge";
-        if (auto sym = clk->expr->getSymbolReference()) {
+        if (int n = selectedNet(c, *clk->expr); n >= 0) {   // posedge clks.clk_a
+            r.clock = mods[c.id].nets[n].name;
+            c.clockNets.insert(r.clockNet = n);
+        }
+        else if (auto sym = clk->expr->getSymbolReference()) {
             r.clock = scopedName(*sym, c.body);
             if (isSignal(*sym)) c.clockNets.insert(r.clockNet = netFor(c, sym));
         }
@@ -832,7 +892,30 @@ private:
 
     // 클럭 도메인을 정하고, 도메인을 건너는 신호를 찾는다.
     void clockDomains(Ctx& c, Module& m, const std::vector<int>& remap) {
+        // 하위 모듈이 구조체 포트에서 골라 쓰는 클럭을 이 모듈의 net으로 만든다.
+        std::map<std::pair<int, std::string>, int> subAt;
+        auto sub = [&](int base, const std::string& sel) {
+            auto [it, fresh] = subAt.try_emplace({base, sel}, int(m.nets.size()));
+            if (fresh) {
+                Net n;
+                n.name = m.nets[base].name + sel;
+                m.nets.push_back(n);
+                m.subs.push_back({it->second, base, sel});
+            }
+            return it->second;
+        };
+        for (auto& [k, n] : c.subNets) {
+            subAt[{remap[k.first], k.second}] = remap[n];
+            m.subs.push_back({remap[n], remap[k.first], k.second});
+        }
+        for (auto& i : m.insts)
+            for (auto& d : mods[i.mod].doms)
+                if (d.port >= 0 && !d.sel.empty())
+                    for (auto& x : i.conns) if (x.port == d.port) { sub(x.net, d.sel); break; }
+
         const int N = int(m.nets.size());
+        std::vector<const SubNet*> subOf(N);
+        for (auto& x : m.subs) subOf[x.net] = &x;
         std::vector<int> inPort(N, -1);
         for (size_t i = 0; i < m.ports.size(); i++)
             if (m.portNet[i] >= 0 && m.ports[i].dir == 'i') inPort[m.portNet[i]] = int(i);
@@ -872,7 +955,8 @@ private:
             int root = resolve(n);
             if (m.netDom[root] < 0) {
                 m.netDom[root] = int(m.doms.size());
-                m.doms.push_back({m.nets[root].name, inPort[root], 0});
+                auto* x = subOf[root];
+                m.doms.push_back({m.nets[root].name, inPort[x ? x->base : root], 0, x ? x->sel : ""});
                 if (m.nets[root].width == 1) m.nets[root].role = 'c';
             }
             return m.netDom[n] = m.netDom[root];
@@ -901,10 +985,10 @@ private:
             for (auto& x : i.conns) at[x.port].push_back(x.net);
             for (auto& d : k.doms) {
                 int id = -1;
-                if (d.port >= 0 && at.count(d.port)) id = domOf(at[d.port][0]);
+                if (d.port >= 0 && at.count(d.port)) id = domOf(d.sel.empty() ? at[d.port][0] : sub(at[d.port][0], d.sel));
                 else {
                     id = int(m.doms.size());
-                    m.doms.push_back({i.name + "." + d.name, -1, 0});
+                    m.doms.push_back({i.name + "." + d.name, -1, 0, ""});
                 }
                 m.doms[id].bits += d.bits;
                 maps[q].push_back(id);
@@ -1074,7 +1158,7 @@ std::string moduleJson(const Module& m) {
     j.raw("],\"doms\":[");
     for (auto& x : m.doms) {
         j.comma();
-        j.raw("[").str(x.name).raw(",").raw(std::to_string(x.port)).raw(",").num(x.bits).raw("]");
+        j.raw("[").str(x.name).raw(",").raw(std::to_string(x.port)).raw(",").num(x.bits).raw(",").str(x.sel).raw("]");
     }
     j.raw("],\"nd\":[");
     for (size_t i = 0; i < m.netDom.size(); i++)
@@ -1097,6 +1181,7 @@ struct CdcWalk {
     size_t rows = 0;
     static constexpr size_t limit = 5000;
 
+    // portClock: 포트별 클럭 이름. 구조체 포트는 연결된 신호 이름(그 뒤에 sel을 붙인다).
     void walk(int id, const std::string& path, const std::vector<std::string>& portClock) {
         auto& m = mods[id];
         if (m.kind == 'b' || m.doms.empty()) return;
@@ -1104,7 +1189,7 @@ struct CdcWalk {
         std::string key = std::to_string(id);
         for (size_t d = 0; d < name.size(); d++) {
             int p = m.doms[d].port;
-            name[d] = p >= 0 && p < int(portClock.size()) && !portClock[p].empty() ? portClock[p]
+            name[d] = p >= 0 && p < int(portClock.size()) && !portClock[p].empty() ? portClock[p] + m.doms[d].sel
                                                                                    : path + "\n" + m.doms[d].name;
             if (p >= 0) key += "|" + name[d];
         }
@@ -1123,6 +1208,17 @@ struct CdcWalk {
             std::vector<std::string> pc(k.ports.size());
             for (auto& x : i.conns)
                 if (m.netDom[x.net] >= 0 && pc[x.port].empty()) pc[x.port] = name[m.netDom[x.net]];
+            for (auto& d : k.doms) {
+                if (d.port < 0 || d.sel.empty()) continue;
+                for (auto& x : i.conns) {
+                    if (x.port != d.port) continue;
+                    pc[x.port] = path + "\n" + m.nets[x.net].name;
+                    for (size_t q = 0; q < m.ports.size(); q++)
+                        if (m.portNet[q] == x.net && m.ports[q].dir == 'i' && q < portClock.size() && !portClock[q].empty())
+                            pc[x.port] = portClock[q];
+                    break;
+                }
+            }
             walk(i.mod, path + "\n" + i.name, pc);
         }
     }

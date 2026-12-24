@@ -11,25 +11,31 @@
   <b class="logo"></b>
   <button id="bOpen">폴더 열기</button>
   <select id="topSel" title="top 모듈" hidden></select>
-  <div class="searchBox"><input id="search" placeholder="모듈, 인스턴스 검색 ( / )" autocomplete="off"><div id="results" hidden></div></div>
+  <div class="searchBox"><input id="search" placeholder="모듈, 인스턴스, 신호 검색 ( / )" autocomplete="off"><div id="results" hidden></div></div>
   <span class="grow"></span>
-  <button id="bMore" title="보이는 블록을 한 단계 더 펼치기">한 단계 펼치기</button>
-  <button id="bFold">모두 접기</button>
+  <button id="bMore" title="보이는 블록을 한 단계 더 펼치기">펼치기</button>
+  <button id="bFold">접기</button>
   <button id="bFit" title="단축키 F">전체 보기</button>
   <button id="bFF">FF 리포트</button>
   <button id="bIssues" hidden></button>
-  <details id="opts"><summary>옵션</summary><div class="menu">
+  <select id="color" title="블록 색"><option value="none">색: 기본</option><option value="ff">색: FF 히트맵</option><option value="clk">색: 클럭 도메인</option></select>
+  <button id="bCdc" hidden></button>
+  <details id="views" class="pop"><summary>뷰</summary><div class="menu"><form id="viewForm" class="row"><input id="viewName" placeholder="뷰 이름"><button>지금 화면 저장</button></form><div id="viewList"></div></div></details>
+  <details id="exp" class="pop"><summary>내보내기</summary><div class="menu"><button id="bSvg">SVG 저장</button><button id="bPdf">PDF 저장 (인쇄 창에서 PDF 선택)</button></div></details>
+  <details id="opts" class="pop"><summary>옵션</summary><div class="menu">
+    <label><input type="checkbox" data-o="simple"> 간단히 보기 (포트 숨김, 연결선 합침)</label>
     <label><input type="checkbox" data-o="hideClk"> clock, reset 숨기기</label>
     <label><input type="checkbox" data-o="stack"> 반복 인스턴스 묶기</label>
     <label><input type="checkbox" data-o="group"> 포트를 이름 앞부분으로 묶기</label>
     <label><input type="checkbox" data-o="hideNc"> 미연결 포트 숨기기</label>
     <label><input type="checkbox" data-o="logic"> 내부 로직 블록 표시</label>
+    <label><input type="checkbox" data-o="auto"> 파일이 바뀌면 자동 갱신</label>
     <label><input type="checkbox" data-o="dark"> 어두운 화면</label>
   </div></details>
 </header>
 <main>
   <nav id="tree"></nav>
-  <div id="stage"><canvas id="cv"></canvas><div id="busy" hidden></div><div id="tip" hidden></div></div>
+  <div id="stage"><canvas id="cv"></canvas><div id="busy" hidden></div><div id="legend" hidden></div><div id="tip" hidden></div></div>
   <aside id="side" hidden></aside>
 </main>
 <dialog id="dlgOpen">

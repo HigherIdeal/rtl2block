@@ -4,4 +4,4 @@ set -e
 dir=$(cd "$(dirname "$0")" && pwd)
 "$1" "$dir/rtl" --report /tmp/rtlcanvas_test.csv > /dev/null
 diff "$dir/expected.csv" /tmp/rtlcanvas_test.csv
-echo "통과"
+python3 "$dir/model.py" "$1"
