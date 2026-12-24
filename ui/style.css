@@ -42,3 +42,6 @@ tr.pick{cursor:pointer}tr.pick:hover,tr.on{background:var(--hover)}td{white-spac
 header{flex-wrap:wrap}#search{width:210px}#topSel{max-width:190px}
 #side .dim{overflow-wrap:anywhere}
 td.r{white-space:nowrap}
+#dlgFsm{width:min(1200px,96vw);max-height:94vh}#fsmView{height:56vh;overflow:hidden;border:1px solid var(--line);background:#fff;cursor:grab;touch-action:none}#fsmView svg{display:block;user-select:none}#fsmTable{max-height:26vh;overflow:auto}
+#fsmView .on .l{stroke:#1f4fd8;stroke-width:2.2}#fsmView .on .h,#fsmView .on text{fill:#1f4fd8}.key i.edge{border:1px solid var(--text)}.key i.dash{border-style:dashed}
+#fsmView:focus{outline:none}#fsmTable td{overflow-wrap:normal}#fsmTable td:nth-child(4){overflow-wrap:anywhere}

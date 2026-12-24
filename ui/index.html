@@ -18,7 +18,7 @@
   <button id="bFit" title="Shortcut: F">Fit</button>
   <button id="bFF">FF report</button>
   <button id="bIssues" hidden></button>
-  <select id="color" title="Block color"><option value="mod">Color: modules</option><option value="none">Color: none</option><option value="ff">Color: FF heatmap</option><option value="clk">Color: clock domain</option></select>
+  <select id="color" title="Block color"><option value="type">Color: block type</option><option value="none">Color: none</option><option value="ff">Color: FF heatmap</option><option value="clk">Color: clock domain</option></select>
   <button id="bCdc" hidden></button>
   <details id="views" class="pop"><summary>Views</summary><div class="menu"><form id="viewForm" class="row"><input id="viewName" placeholder="View name"><button>Save this view</button></form><div id="viewList"></div></div></details>
   <details id="exp" class="pop"><summary>Export</summary><div class="menu"><button id="bSvg">Save SVG</button><button id="bPdf">Save PDF (choose PDF in the print dialog)</button></div></details>
@@ -58,6 +58,7 @@
   </form>
 </dialog>
 <dialog id="dlgTable"><div class="row"><h2 id="tblTitle"></h2><span class="grow"></span><button id="bCsv">Save CSV</button><button id="bClose">Close</button></div><div id="tbl"></div></dialog>
+<dialog id="dlgFsm"><div class="row"><h2 id="fsmTitle"></h2><select id="fsmSel"></select><span class="grow"></span><button id="fsmSvg">Save SVG</button><button id="fsmClose">Close</button></div><div id="fsmView" tabindex="-1" autofocus></div><div id="fsmTable"></div></dialog>
 <script src="/elk-api.js"></script>
 <script src="/app.js"></script>
 </body>

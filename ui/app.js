@@ -18,7 +18,7 @@ let appName = '';
 let D = null, topIdx = 0, mods = new Map();
 let S;                                  // 펼침 상태
 const resetState = () => { S = { open: new Set(), groups: new Set(), unstacked: new Set() }; cache.clear(); nodes.clear(); sel = null; hl = null; };
-const O = { simple: true, hideClk: true, stack: true, group: true, hideNc: false, logic: false, auto: true, dark: false, color: 'mod' };
+const O = { simple: true, hideClk: true, stack: true, group: true, hideNc: false, logic: false, auto: true, dark: false, color: 'type' };
 // 옵션과 뷰는 실행할 때마다 포트가 바뀌므로 브라우저 대신 실행 파일 쪽에 저장한다.
 const store = (key, val) => api('/api/store?key=' + encodeURIComponent(key), val === undefined ? {} : { method: 'POST', body: JSON.stringify(val) });
 const saveOptions = () => store('options', O).catch(e => console.warn(e.message));
@@ -169,11 +169,18 @@ function afterLayout() {
   legend();
 }
 function legend() {
-  const g = $('legend'); g.hidden = O.color === 'none' || O.color === 'mod' || !D; g.replaceChildren(); if (g.hidden) return;
+  const g = $('legend'); g.hidden = O.color === 'none' || !D; g.replaceChildren(); if (g.hidden) return;
   if (O.color === 'ff') {
     const bar = el('div', 'ramp'); (O.dark ? RAMPD : RAMP).forEach(c => { const i = el('i'); i.style.background = c; bar.append(i); });
     const ax = el('div', 'ends'); ax.append(el('span', '', '0'), el('span', '', full(heatMax)));
     g.append(el('b', '', 'FF bits (incl. children)'), bar, ax, el('div', 'dim', 'Visible blocks, square-root scale'));
+  } else if (O.color === 'type') {
+    const has = D.modules[D.tops[topIdx].m].has || [0, 0, 0];
+    g.append(el('b', '', 'Block type'));
+    for (const [c, t, n] of [[KIND().fsm, 'FSM', full(has[0])], [KIND().fifo, 'FIFO', full(has[1])], [KIND().mem, 'Memory', full(has[2])], [C.box, 'Other logic', '']]) {
+      const r = el('div', 'key'), i = el('i', 'edge'); i.style.background = c; r.append(i, el('span', '', t), el('span', 'dim', n)); g.append(r);
+    }
+    const r = el('div', 'key'), i = el('i', 'edge dash'); i.style.background = C.black; r.append(i, el('span', '', 'Undefined module')); g.append(r);
   } else {
     g.append(el('b', '', 'Clock domains (FF bits)'));
     domains.slice(0, 8).forEach(([n, b]) => { const r = el('div', 'key'), i = el('i'); i.style.background = domColor(n); r.append(i, el('span', '', tail(n)), el('span', 'dim', full(b))); r.title = shown(n); g.append(r); });
@@ -495,12 +502,12 @@ function busLabels(L) {
   });
   return out;
 }
-function container(L, x, y, depth, info, up) {
+function container(L, x, y, depth, info) {
   const k = V.k, w = L.w * k, h = L.h * k;
   if (!seen(x, y, w, h)) return;
-  if (w < 150 && depth) return solid({ b: info, w: L.w, h: L.h, ports: [], inner: L }, x, y, up);
+  if (w < 150 && depth) return solid({ b: info, w: L.w, h: L.h, ports: [], inner: L }, x, y);
   const m = D.modules[L.mod], on = sel && sel.path === L.path;
-  const back = O.color === 'mod' && depth ? kindFill(up, m.n, true) : C.cont[depth % 2], g = G();
+  const back = O.color === 'type' && depth && m.ty ? pale(KIND()[m.ty]) : C.cont[depth % 2], g = G();
   ctx.fillStyle = back; ctx.fillRect(...box(x, y, w, h));
   ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = (on ? 2.5 : depth ? 1.2 : 2) * g; ctx.strokeRect(...box(x, y, w, h));
   hits.push({ x, y, w, h, node: { path: L.path, mod: L.mod }, bg: true });
@@ -556,7 +563,7 @@ function container(L, x, y, depth, info, up) {
   }
   for (const b of L.boxes) {
     const bx = x + b.x * k, by = y + b.y * k;
-    if (b.inner) container(b.inner, bx, by, depth + 1, b.b, m); else solid(b, bx, by, m);
+    if (b.inner) container(b.inner, bx, by, depth + 1, b.b); else solid(b, bx, by);
   }
   // 버스 폭 라벨
   const la = smooth(5.5, 7, 9 * k);
@@ -579,25 +586,19 @@ function container(L, x, y, depth, info, up) {
   }
 }
 
-// 블록 색: 같은 부모 아래에서 같은 모듈은 같은 색. 펼친 블록은 같은 색을 옅게 칠한다.
-const TINT = ['#d3e3f5', '#fae0ca', '#d9ebcf', '#fbeebd', '#e3d9f0', '#cdeae6', '#f6d6da', '#e6dfd0'], TINTD = ['#24405f', '#59391f', '#2c4a24', '#51481d', '#40315a', '#1d4a48', '#572c33', '#454034'];
-const kinds = new WeakMap();
-function kindFill(up, name, pale) {
-  let o = up && kinds.get(up);
-  if (up && !o) kinds.set(up, o = new Map([...new Set(up.kids.map(q => D.modules[q[1]].n))].map((n, i) => [n, i])));
-  const c = (O.dark ? TINTD : TINT)[(o?.get(name) ?? 0) % TINT.length];
-  if (!pale) return c;
-  const h = (t, i) => parseInt(t.slice(i, i + 2), 16);
-  return '#' + [1, 3, 5].map(i => Math.round(lerp(h(C.bg, i), h(c, i), .32)).toString(16).padStart(2, '0')).join('');
-}
+// 블록 색은 종류만 나타낸다. 색이 없는 블록은 일반 로직이다.
+const KIND = () => O.dark ? { fsm: '#24405f', fifo: '#5a4120', mem: '#2c4a24' } : { fsm: '#cfe0f3', fifo: '#fbe3bf', mem: '#d5e8cb' };
+const TAG = { fsm: 'FSM', fifo: 'FIFO', mem: 'MEM' };
+const pale = c => { const h = (t, i) => parseInt(t.slice(i, i + 2), 16); return '#' + [1, 3, 5].map(i => Math.round(lerp(h(C.bg, i), h(c, i), .35)).toString(16).padStart(2, '0')).join(''); };
+const inside = m => { const h = [...(m.has || [0, 0, 0])]; if (m.ty === 'fifo') h[1]--; if (m.ty === 'mem') h[2]--; return h.map((n, i) => n > 0 && !(m.ty === 'fsm' && i === 0) ? `${fmt(n)} ${['FSM', 'FIFO', 'MEM'][i]}` : '').filter(Boolean).join(', '); };
 
-function solid(o, x, y, up) {
+function solid(o, x, y) {
   const k = V.k, w = o.w * k, h = o.h * k, b = o.b;
   if (!seen(x - 8 * G(), y - 8 * G(), w + 24 * G(), h + 24 * G())) return;
   const m = D.modules[b.mod], on = sel && sel.path === b.path, black = m.k === 'b';
   const frame = (dx, dy) => { const q = box(x + dx, y + dy, w, h); ctx.fillRect(...q); ctx.strokeRect(...q); }, g = G();
   const heat = O.color === 'ff' && heatFill(ffOf(b)), ink = heat ? heat.ink : C.text, dim = heat ? heat.ink : C.dim, link = heat ? heat.ink : C.acc;
-  ctx.fillStyle = heat ? heat.fill : black ? C.black : O.color === 'mod' ? kindFill(up, m.n) : C.box; ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 * g : Math.max(.7, 1.2 * k);
+  ctx.fillStyle = heat ? heat.fill : O.color === 'type' && m.ty ? KIND()[m.ty] : black ? C.black : C.box; ctx.strokeStyle = on ? C.acc : C.boxS; ctx.lineWidth = on ? 2.5 * g : Math.max(.7, 1.2 * k);
   if (black) ctx.setLineDash([5 * g, 3 * g]);
   if (b.stack) { const d = Math.max(5 * k, Math.min(5, 5 * k + 1)); frame(d * 2, d * 2); frame(d, d); }
   frame(0, 0); ctx.setLineDash([]);
@@ -626,13 +627,22 @@ function solid(o, x, y, up) {
   const btn = (D.modules[b.mod].kids.length > 0 || b.stack) && w > 64 && h > 26, bs = Math.max(13, 15 * k);
   // 모듈명과 인스턴스명은 블록 가운데에 두고, 포트 이름이 나타나면 위쪽 머리글 자리로 올라간다.
   const lift = o.detail ? (exporting ? 0 : smooth(5, 6.5, 5.5 * k)) : ma, big = o.detail ? lerp(17, 14, lift) : 14;
-  const tp = w > 24 && fitText(m.n, w - 10 * g - (btn && !exporting ? (bs * 2 + 8 * g) * (h / 2 - 16 * k < bs + 4 * g ? 1 : lift) : 0), Math.max(11, big * k), 7, true);
+  const tp = w > 24 && fitText(m.n, w - 10 * g - Math.max(btn && !exporting ? bs * 2 + 8 * g : 0, m.ty ? 2 * textW(TAG[m.ty], 9 * k, true) + 14 * k : 0) * lift, Math.max(11, big * k), 7, true);
   const over = b.insts?.[0].o, pv = over && over.map(n => `${n}=${(m.p.find(q => q[0] === n) || [0, '?'])[1]}`).join(', ');
   const sub = ma > .02 && fitText((b.stack ? `×${b.stack}  ` : '') + b.name + (pv ? ` (${pv})` : ''), w - 16 * k, 11 * k, 10 * k);
-  const mid = y + h / 2 - (sub ? 8 * k * ma : 0);
+  let mid = y + h / 2 - (sub ? 8 * k * ma : 0);
+  if (tp && btn && w - textW(tp.t, tp.px, true) < 2 * bs + 14 * g) mid = Math.max(mid, Math.min(y + bs + 5 * g + tp.px * .4, y + h - (sub ? 32 : 20) * k));   // 이름이 버튼 아래로 지나가게
   if (tp && h > tp.px) label(tp.t, x + w / 2, lerp(mid, y + 12 * k, lift), tp.px, ink, 'center', true);
   if (ma > .02) {
     if (sub) label(sub.t, x + w / 2, lerp(mid + 17 * k, y + 26 * k, lift), sub.px, dim, 'center', false, ma, true);
+    // 종류 표시와 하위에 든 개수
+    if (m.ty) {
+      const q = 9 * k, tw = textW(TAG[m.ty], q, true);
+      label(TAG[m.ty], x + 7 * k, y + 9 * k, q, m.ty === 'fsm' ? link : ink, 'left', true, ma);
+      if (m.ty === 'fsm') hits.push({ x: x + 3 * k, y: y + 2 * k, w: tw + 8 * k, h: 14 * k, cursor: 'pointer', tip: 'Show the state diagram', act: () => fsmDialog(b.mod) });
+    }
+    const has = inside(m), low = ma * (1 - lift);
+    if (has && low > .02 && h > 74 * k) { const t = fitText(has, w - 16 * k, 9.5 * k, 8 * k); if (t) label(t.t, x + w / 2, mid + 33 * k, t.px, dim, 'center', false, low); }
     if (badFiles.has(m.file)) label('Syntax error', x + w / 2, y + h - 9 * k, 9 * k, heat ? ink : C.crit, 'center', true, ma);
     if (m.tff) label(`FF ${fmt(ffOf(b))}b`, x + 8 * k, y + h - 9 * k, 10 * k, heat ? ink : C.ff, 'left', false, ma);
     if (m.ti) label(`${fmt(m.ti)} inst.`, x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
@@ -772,7 +782,10 @@ async function select(n) {
   s.append(el('div', 'dim', m.k === 'b' ? 'Module definition not found. Port directions are inferred from the connections.' : `${m.file}:${m.line}`));
   const btns = el('div', 'row'); btns.style.marginTop = '8px';
   const add = (t, f) => { const b = el('button', '', t); b.onclick = f; btns.append(b); };
+  if (m.ty) s.append(el('p', '', `${{ fsm: 'FSM', fifo: 'FIFO', mem: 'Memory' }[m.ty]}: ${m.why}`));
+  if (inside(m)) s.append(el('div', 'dim', `Contains ${inside(m)}`));
   add('Zoom in', () => zoomTo(locate(n.path)));
+  if (md.fsm.length) add(md.fsm.length > 1 ? `State diagrams (${md.fsm.length})` : 'State diagram', () => fsmDialog(n.mod));
   if (n.stackId) add('Stack again', () => toggle(S.unstacked, n.stackId, n.path.slice(0, n.path.lastIndexOf(SEP))));
   s.append(btns);
   if (m.k !== 'b') {
@@ -922,6 +935,83 @@ addEventListener('keydown', e => {
   else if (e.key === 'f' || e.key === 'F') fit();
   else if (e.key === 'Escape') { sel = hl = null; $('side').hidden = true; draw(); syncTree(); }
 });
+
+/* ---------- 상태 전이도 ---------- */
+const FS = { w: 0, h: 0, box: null };
+async function fsmDialog(mod, pick = 0) {
+  const md = await getMod(mod), f = md.fsm[pick], m = D.modules[mod]; if (!f) return;
+  $('fsmTitle').textContent = `${m.n}: ${f.n}`;
+  const sel = $('fsmSel'); sel.hidden = md.fsm.length < 2;
+  sel.replaceChildren(...md.fsm.map((q, i) => { const o = el('option', '', q.n); o.value = i; return o; })); sel.value = pick; sel.onchange = () => fsmDialog(mod, +sel.value);
+  const { svg, W, H } = await fsmSvg(f);
+  const v = $('fsmView'); v.innerHTML = svg; FS.w = W; FS.h = H; FS.box = null;
+  $('fsmSvg').onclick = () => download(new Blob([svg], { type: 'image/svg+xml' }), `${m.n}_${f.n}.svg`.replace(/[^\w.-]+/g, '_'));
+  const t = table(['#', 'From', 'To', 'Condition', '>Line'], f.t.map(([a, b, c, l], i) => [i + 1, a < 0 ? 'any state' : f.s[a], f.s[b], c || 'always', l]));
+  const mark = i => { v.querySelectorAll('.on').forEach(q => q.classList.remove('on')); [...t.tBodies[0].rows].forEach((r, k) => r.classList.toggle('on', k === i)); if (i >= 0) v.querySelectorAll(`[data-t="${i}"]`).forEach(q => q.classList.add('on')); };
+  [...t.tBodies[0].rows].forEach((r, i) => { r.onmouseenter = () => mark(i); r.onmouseleave = () => mark(-1); });
+  v.querySelectorAll('[data-t]').forEach(q => { q.onmouseenter = () => mark(+q.dataset.t); q.onmouseleave = () => mark(-1); });
+  $('fsmTable').replaceChildren(el('p', 'dim', `${f.s.length} states, ${f.t.length} transitions, ${m.file}. Numbers on the arrows refer to this table. Staying in a state is not drawn.` + (f.o ? ` ${f.o} next-state assignments use signals that could not be traced, so some transitions may be missing.` : '')), t);
+  if (!$('dlgFsm').open) $('dlgFsm').showModal();
+}
+async function fsmSvg(f) {
+  const cond = f.t.map(([, , c], i) => c && c.length <= 26 && !c.includes('\n') ? c : c ? `(${i + 1})` : '');
+  const any = f.t.some(t => t[0] < 0), id = i => i < 0 ? 'any' : 's' + i;
+  const node = (i, t) => ({ id: id(i), width: Math.max(70, textW(t, 14, true) + 34), height: 38 });
+  const run = dir => elk.layout({
+    id: 'fsm', children: [...(f.r >= 0 ? [{ id: 'reset', width: 10, height: 10 }] : []), ...f.s.map((t, i) => node(i, t)), ...(any ? [node(-1, 'any state')] : [])],
+    edges: [...(f.r >= 0 ? [{ id: 'er', sources: ['reset'], targets: [id(f.r)], labels: [{ text: 'reset', width: textW('reset', 12) + 4, height: 14 }] }] : []),
+      ...f.t.map(([a, b], i) => ({ id: 'e' + i, sources: [id(a)], targets: [id(b)], labels: cond[i] ? [{ text: cond[i], width: textW(cond[i], 12) + 4, height: 14 }] : [] }))],
+    layoutOptions: {
+      'elk.algorithm': 'layered', 'elk.direction': dir, 'elk.edgeRouting': 'ORTHOGONAL', 'elk.spacing.nodeNode': '40', 'elk.layered.spacing.nodeNodeBetweenLayers': '34',
+      'elk.spacing.edgeEdge': '16', 'elk.spacing.edgeNode': '20', 'elk.layered.spacing.edgeEdgeBetweenLayers': '14', 'elk.layered.spacing.edgeNodeBetweenLayers': '18', 'elk.spacing.edgeLabel': '3',
+      'elk.layered.cycleBreaking.strategy': 'DEPTH_FIRST', 'elk.layered.feedbackEdges': 'true', 'elk.layered.thoroughness': '20', 'elk.padding': '[top=16,left=16,bottom=16,right=16]',
+    },
+  });
+  // 창(가로가 긴 모양)에 더 크게 들어가는 방향을 고른다.
+  const size = r => Math.max(r.width / 2.3, r.height), a = await run('DOWN'), b2 = f.s.length > 5 ? await run('RIGHT') : a, g = size(b2) < size(a) ? b2 : a;
+  const esc = SvgCtx.prototype.esc, o = [], n = v => +v.toFixed(1), W = Math.ceil(g.width), H = Math.ceil(g.height);
+  const text = (t, x, y, px, more = '') => `<text x="${n(x)}" y="${n(y)}" font-size="${px}" dominant-baseline="central" ${more}>${esc(t)}</text>`;
+  for (const e of g.edges) {
+    const i = e.id === 'er' ? -1 : +e.id.slice(1), q = e.sections.flatMap(s => [s.startPoint, ...(s.bendPoints || []), s.endPoint]).map(p => [p.x, p.y]);
+    for (let k = q.length - 1; k > 0; k--) {   // 라벨 자리 때문에 비스듬해진 구간은 직각으로 꺾는다
+      const [a, b] = [q[k - 1], q[k]];
+      if (Math.abs(a[0] - b[0]) < .5 || Math.abs(a[1] - b[1]) < .5) continue;
+      const v = Math.abs(a[1] - b[1]) > Math.abs(a[0] - b[0]);
+      q.splice(k, 0, ...(v ? [[a[0], (a[1] + b[1]) / 2], [b[0], (a[1] + b[1]) / 2]] : [[(a[0] + b[0]) / 2, a[1]], [(a[0] + b[0]) / 2, b[1]]]));
+    }
+    const hd = arrow1(q); let d = `M${n(q[0][0])} ${n(q[0][1])}`;
+    for (let k = 1; k < q.length - 1; k++) {   // 꺾이는 곳을 둥글게
+      const [a, b, c] = [q[k - 1], q[k], q[k + 1]], la = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, lc = Math.hypot(c[0] - b[0], c[1] - b[1]) || 1, r = Math.min(9, la / 2, lc / 2);
+      d += `L${n(b[0] + (a[0] - b[0]) * r / la)} ${n(b[1] + (a[1] - b[1]) * r / la)}Q${n(b[0])} ${n(b[1])} ${n(b[0] + (c[0] - b[0]) * r / lc)} ${n(b[1] + (c[1] - b[1]) * r / lc)}`;
+    }
+    d += `L${n(q.at(-1)[0])} ${n(q.at(-1)[1])}`;
+    o.push(`<g class="t"${i >= 0 ? ` data-t="${i}"` : ''}><path d="${d}" fill="none" stroke="#fff" stroke-opacity="0" stroke-width="10"/><path class="l" d="${d}" fill="none" stroke="#000" stroke-width="1.3"/><path class="h" d="${hd}" fill="#000"/>${(e.labels || []).map(l => text(l.text, l.x + 2, l.y + 7, 12, 'font-style="italic"')).join('')}</g>`);
+  }
+  for (const c of g.children) {
+    const mx = c.x + c.width / 2, my = c.y + c.height / 2;
+    if (c.id === 'reset') { o.push(`<circle cx="${n(mx)}" cy="${n(my)}" r="5" fill="#000"/>`); continue; }
+    const i = c.id === 'any' ? -1 : +c.id.slice(1), el = (dx, dy) => `<rect x="${n(c.x + dx)}" y="${n(c.y + dy)}" width="${n(c.width - 2 * dx)}" height="${n(c.height - 2 * dy)}" rx="${19 - dy}" stroke="#000" stroke-width="1.3" fill="${i === f.r ? '#cfe0f3' : '#fff'}"${i < 0 ? ' stroke-dasharray="5 3"' : ''}/>`;
+    o.push(el(0, 0) + text(i < 0 ? 'any state' : f.s[i], mx, my, 14, `text-anchor="middle" ${i < 0 ? 'font-style="italic"' : 'font-weight="600"'}`));
+  }
+  return { W, H, svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${FONT.replace(/"/g, '')}"><rect width="${W}" height="${H}" fill="#fff"/>${o.join('\n')}</svg>` };
+}
+function arrow1(q) {
+  const [ax, ay] = q.at(-2), [bx, by] = q.at(-1), dx = Math.abs(bx - ax) > Math.abs(by - ay) ? Math.sign(bx - ax) : 0, dy = dx ? 0 : Math.sign(by - ay), len = 11, half = 4, n = v => +v.toFixed(1);
+  const at = (l, h) => `${n(bx - dx * l - dy * h)} ${n(by - dy * l - dx * h)}`;
+  q[q.length - 1] = [bx - dx * len * .8, by - dy * len * .8];
+  return `M${n(bx)} ${n(by)}L${at(len, half)}L${at(len * .8, 0)}L${at(len, -half)}Z`;
+}
+{ // 휠로 확대, 끌어서 이동
+  const v = $('fsmView'), view = () => { const r = v.getBoundingClientRect(), z = Math.max(FS.w / r.width, FS.h / r.height, .6); return FS.box ||= { x: FS.w / 2 - r.width * z / 2, y: FS.h / 2 - r.height * z / 2, z }; };
+  const put = () => { const r = v.getBoundingClientRect(), b = view(), s = v.firstElementChild; s.setAttribute('width', r.width); s.setAttribute('height', r.height); s.setAttribute('viewBox', `${b.x} ${b.y} ${r.width * b.z} ${r.height * b.z}`); };
+  v.addEventListener('wheel', e => { e.preventDefault(); const r = v.getBoundingClientRect(), b = view(), z = Math.max(1e-5, Math.min(100, b.z * Math.exp(e.deltaY * .0016))), px = e.clientX - r.left, py = e.clientY - r.top; b.x += px * (b.z - z); b.y += py * (b.z - z); b.z = z; put(); }, { passive: false });
+  v.addEventListener('pointerdown', e => { v.setPointerCapture(e.pointerId); FS.drag = [e.clientX, e.clientY]; });
+  v.addEventListener('pointermove', e => { if (!FS.drag) return; const b = view(); b.x -= (e.clientX - FS.drag[0]) * b.z; b.y -= (e.clientY - FS.drag[1]) * b.z; FS.drag = [e.clientX, e.clientY]; put(); });
+  v.addEventListener('pointerup', () => { FS.drag = null; });
+  new ResizeObserver(() => { if (v.firstElementChild && v.clientWidth) { FS.box = null; put(); } }).observe(v);
+  new MutationObserver(() => { if (v.firstElementChild && v.clientWidth) put(); }).observe(v, { childList: true });
+  $('fsmClose').onclick = () => $('dlgFsm').close();
+}
 
 /* ---------- 표 (FF 리포트, 분석 메시지) ---------- */
 let sortKey = 'tot', sortDir = -1;
@@ -1121,7 +1211,7 @@ $('bMore').onclick = () => root && busy('Laying out…', async () => {
   if (add.length > 150) throw new Error(`Expanding ${add.length} blocks at once is too large. Use + on the blocks you need`);
   add.forEach(p => S.open.add(p)); await relayout(); fit();
 });
-const syncOptions = () => { document.querySelectorAll('[data-o]').forEach(c => { c.checked = O[c.dataset.o]; }); $('color').value = O.color; theme(); };
+const syncOptions = () => { if (O.color === 'mod') O.color = 'type'; document.querySelectorAll('[data-o]').forEach(c => { c.checked = O[c.dataset.o]; }); $('color').value = O.color; theme(); };
 document.querySelectorAll('[data-o]').forEach(c => {
   c.onchange = () => { const k = c.dataset.o; O[k] = c.checked; saveOptions(); theme(); if (root && k !== 'dark' && k !== 'auto') busy('Laying out…', async () => { await relayout(); fit(); }); };
 });

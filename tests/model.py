@@ -37,4 +37,24 @@ leaf = next(i for i in top["insts"] if i["n"] == "g[0].u_leaf")
 assert leaf["o"] == ["W"]
 assert d["problems"][0][0] == "z_broken.v" and [x[0] for x in d["dups"]] == ["leaf"]
 assert d["modules"][ids["mystery_ip"]]["k"] == "b" and not d["cdc"]
+
+d = model(exe, "kinds")
+kind = {m["n"]: m.get("ty") for m in d["modules"]}
+print(kind)
+assert kind == {"kinds_top": None, "two_proc": "fsm", "one_proc": "fsm", "split": "fsm", "holder": None, "plain": None,
+                "pipe8": "fifo", "store": "mem", "SRAM_64x32": "mem"}, kind
+assert d["modules"][d["tops"][0]["m"]]["has"] == [3, 1, 2]
+
+
+def moves(name):
+    f, = d["detail"][next(i for i, m in enumerate(d["modules"]) if m["n"] == name)]["fsm"]
+    at = lambda i: "*" if i < 0 else f["s"][i]
+    return at(f["r"]), {(at(a), at(b)): c for a, b, c, _ in f["t"]}
+
+
+assert moves("two_proc") == ("IDLE", {("IDLE", "LOAD"): "start", ("LOAD", "DONE"): "len == 0", ("LOAD", "RUN"): "!(len == 0)",
+                                      ("RUN", "DONE"): "cnt == len", ("DONE", "IDLE"): ""}), moves("two_proc")
+assert moves("one_proc") == ("S0", {("*", "S0"): "stop", ("S0", "S1"): "!stop && a", ("S1", "S2"): "!stop && b",
+                                    ("S1", "S0"): "!stop && !b && a", ("S2", "S0"): "!stop"}), moves("one_proc")
+assert moves("split") == ("B", {("A", "B"): "go", ("B", "C"): "", ("C", "A"): ""}), moves("split")
 print("통과")

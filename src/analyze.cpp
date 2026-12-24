@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <functional>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <unordered_map>
 
@@ -104,6 +106,20 @@ struct Cdc {
     bool sync;  // 받는 쪽 이름에 sync가 있음
 };
 
+// 상태 머신. 상태 번호 -1은 "모든 상태에서"를 뜻한다.
+struct Fsm {
+    struct Edge {
+        int from, to;
+        std::string cond;
+        int line;
+    };
+    std::string name;
+    std::vector<std::string> states;
+    int reset = -1;
+    int open = 0;  // 다음 상태를 상수로 풀지 못한 대입 수
+    std::vector<Edge> edges;
+};
+
 struct Module {
     std::string name, key;
     char kind = 'm';  // m: module, b: blackbox
@@ -126,6 +142,10 @@ struct Module {
     std::vector<std::pair<int, int>> portComb;  // 조합 경로 (입력 포트, 출력 포트)
     std::vector<Cdc> cdc;
     std::vector<SubNet> subs;
+    std::vector<Fsm> fsms;
+    std::string type;                              // fifo, mem, fsm 또는 빈 문자열(일반 로직)
+    std::string why;                               // 그렇게 본 근거
+    uint64_t totFsm = 0, totFifo = 0, totRam = 0;  // 하위 포함 개수
     uint64_t uses = 0;  // 선택한 top 아래 인스턴스 수
 };
 
@@ -254,6 +274,21 @@ private:
             p.fields.push_back({std::string(f.name), widthOf(f.getType())});
     }
 
+    // 상태 조건 하나: net의 값이 vals 가운데 하나. other이면 vals를 뺀 나머지.
+    struct At {
+        int net;
+        std::vector<std::string> vals;
+        bool other;
+        std::string text;  // 이 net이 상태가 아닐 때 조건으로 보여 줄 글자
+    };
+    struct StateAssign {
+        int net;
+        std::vector<At> at;
+        std::string value, cond;  // value가 비어 있으면 상수가 아닌 대입
+        bool ff, reset, counts;   // counts: 자기 값으로 계산한 대입 (카운터, 시프트)
+        int line, via = -1;       // via: 다른 신호를 거쳐 정해지는 경우 그 net
+    };
+
     // 모듈 하나를 분석하는 동안의 상태
     struct Ctx {
         int id;
@@ -269,6 +304,12 @@ private:
         std::vector<Seq> captures, launches;
         std::unordered_map<int, std::vector<int>> assignedFrom;
         int virtuals = 0;
+        // 종류 인식용: 상태 후보에 대한 대입, 배열의 인덱스로 쓰인 net, 신호 의존 관계
+        std::vector<StateAssign> stateAssigns;
+        std::map<int, std::map<std::string, std::string>> stateValues;  // net -> 비교한 상수 -> 이름
+        std::map<int, std::vector<int>> nextOf;                         // FF net <= 다른 net
+        std::unordered_map<const Symbol*, std::pair<std::set<int>, std::set<int>>> arrays;  // 쓰기, 읽기 인덱스
+        std::unordered_map<int, std::set<int>> deps;
         std::map<std::pair<int, std::string>, int> subNets;
         void flow(const std::vector<int>& from, const std::vector<int>& to) {
             if (from.size() * to.size() <= 16) {
@@ -537,7 +578,11 @@ private:
                     break;
                 case SymbolKind::ContinuousAssign: {
                     auto& e = s.as<ContinuousAssignSymbol>().getAssignment();
-                    if (!aliasPair(e)) markLogic(c, e);
+                    if (!aliasPair(e)) {
+                        markLogic(c, e);
+                        arrayUses(c, e);
+                        if (e.kind == ExpressionKind::Assignment) stateAssign(c, e.as<AssignmentExpression>(), {}, "", false, false);
+                    }
                     break;
                 }
                 case SymbolKind::PrimitiveInstance: {
@@ -578,6 +623,8 @@ private:
                             for (int u : from) mods[c.id].nets[u].logicUses = true;
                             c.flow(from, {n});
                             c.assignedFrom[n] = from;
+                            c.deps[n].insert(from.begin(), from.end());
+                            arrayUses(c, *init);
                         }
                     }
                     break;
@@ -592,6 +639,7 @@ private:
             for (int n : to) mods[c.id].nets[n].logicDrives = true;
             for (int n : from) mods[c.id].nets[n].logicUses = true;
             c.flow(from, to);
+            for (int n : to) c.deps[n].insert(from.begin(), from.end());
             if (to.size() == 1) {
                 c.assignedFrom[to[0]] = from;
                 if (looksClock(mods[c.id].nets[to[0]].name)) {
@@ -720,6 +768,10 @@ private:
                 if (isSignal(e.symbol)) conds.insert(netFor(c, &e.symbol));
             });
         st->visit(use);
+        for (auto& [from, to] : moves)
+            for (int n : to) c.deps[n].insert(from.begin(), from.end());
+        arrayUses(c, *st);
+        if (!isLatch) stateWalk(c, *st, {}, "", isFf, false, proto.resetName);
         for (int n : conds) mods[c.id].nets[n].logicUses = true;
         for (int n : written) mods[c.id].nets[n].logicDrives = true;
         if (isFf) {
@@ -823,6 +875,7 @@ private:
 
     void finish(Ctx& c) {
         auto& m = mods[c.id];
+        classify(c);
         // 레지스터 비트 수: 대입된 비트 구간의 합집합
         for (auto& [sym, idx] : c.regOf) {
             auto& v = c.regBits[sym];
@@ -880,10 +933,504 @@ private:
         m.totFf = m.ff; m.totMem = m.mem; m.totLatch = m.latch;
         for (auto& i : m.insts) {
             auto& k = mods[i.mod];
+            if (k.kind == 'b' && k.type.empty()) { nameType(k); k.totFifo = k.type == "fifo"; k.totRam = k.type == "mem"; }
             m.totFf += k.totFf; m.totMem += k.totMem; m.totLatch += k.totLatch;
             m.totInst += 1 + k.totInst;
+            m.totFsm += k.totFsm; m.totFifo += k.totFifo; m.totRam += k.totRam;
             m.depth = std::max(m.depth, k.depth + 1);
         }
+        nameType(m);
+        m.totFsm += m.fsms.size();
+        // FIFO 안의 메모리처럼 부품으로 쓰인 것은 따로 세지 않는다.
+        if (m.type == "fifo" || m.type == "mem") { m.totFifo = m.type == "fifo"; m.totRam = m.type == "mem"; }
+    }
+
+    /* ---------- FSM, FIFO, 메모리 인식 ---------- */
+
+    // 소스에 적힌 그대로의 식. 매크로가 섞이면 빈 문자열.
+    std::string textOf(const Expression& e) {
+        auto a = e.sourceRange.start(), b = e.sourceRange.end();
+        if (!a || !b || sm.isMacroLoc(a) || sm.isMacroLoc(b) || a.buffer() != b.buffer() || b.offset() <= a.offset()) return "";
+        auto src = sm.getSourceText(a.buffer());
+        if (b.offset() > src.size()) return "";
+        std::string o;
+        auto t = src.substr(a.offset(), b.offset() - a.offset());
+        for (size_t i = 0; i < t.size(); i++) {
+            if (t.compare(i, 2, "//") == 0) { while (i < t.size() && t[i] != '\n') i++; i--; continue; }
+            if (t.compare(i, 2, "/*") == 0) { i = t.find("*/", i); if (i == t.npos) break; i++; continue; }
+            bool sp = isspace(static_cast<unsigned char>(t[i]));
+            if (!sp) o += t[i];
+            else if (!o.empty() && o.back() != ' ') o += ' ';
+        }
+        while (!o.empty() && o.back() == ' ') o.pop_back();
+        return o.size() > 160 ? o.substr(0, 157) + "..." : o;
+    }
+
+    static std::string both(const std::string& a, const std::string& b) {
+        return a.empty() ? b : b.empty() ? a : a + " && " + b;
+    }
+    // 전체를 감싼 괄호를 벗긴다.
+    static std::string bare(std::string s) {
+        while (s.size() > 2 && s.front() == '(' && s.back() == ')') {
+            int d = 0;
+            size_t i = 0;
+            for (; i < s.size(); i++) {
+                d += s[i] == '(' ? 1 : s[i] == ')' ? -1 : 0;
+                if (!d) break;
+            }
+            if (i + 1 != s.size()) break;
+            s = s.substr(1, s.size() - 2);
+            while (!s.empty() && s.front() == ' ') s.erase(0, 1);
+            while (!s.empty() && s.back() == ' ') s.pop_back();
+        }
+        return s;
+    }
+    // !a의 부정은 a로 쓴다.
+    static std::string negate(const std::string& in) {
+        auto s = bare(in);
+        bool word = s.size() > 1 && s[0] == '!';
+        for (size_t i = 1; i < s.size() && word; i++) word = isalnum((unsigned char)s[i]) || s[i] == '_' || s[i] == '.';
+        return word ? s.substr(1) : "!" + paren(s);
+    }
+    static std::string paren(const std::string& in) {
+        auto s = bare(in);
+        // 이미 단순한 이름이면 괄호가 필요 없다.
+        for (char ch : s) if (!isalnum(static_cast<unsigned char>(ch)) && !strchr("_.[]$:", ch)) return "(" + s + ")";
+        return s;
+    }
+
+    // 상태로 볼 수 있는 신호면 net 번호, 아니면 -1
+    int stateNet(Ctx& c, const Expression& e) {
+        auto& x = strip(e);
+        if (x.kind != ExpressionKind::NamedValue || !x.type->isIntegral()) return -1;
+        auto& s = x.as<NamedValueExpression>().symbol;
+        return isSignal(s) && !isLocalVar(s) ? netFor(c, &s) : -1;
+    }
+
+    // 상수식이면 {값, 이름}. x나 z가 섞이면 값이 "x".
+    std::optional<std::pair<std::string, std::string>> constOf(Ctx& c, const Expression& e) {
+        bool sig = false;
+        e.visitSymbolReferences([&](const Expression&, const Symbol& s) {
+            if (isSignal(s) || isLocalVar(s) || s.kind == SymbolKind::FormalArgument) sig = true;
+        });
+        if (sig) return {};
+        EvalContext ec(ASTContext(c.body, LookupLocation::max));
+        auto v = e.eval(ec);
+        if (!v.isInteger()) return {};
+        if (v.integer().hasUnknown()) return std::pair<std::string, std::string>{"x", "x"};
+        auto num = v.integer().toString(LiteralBase::Decimal, false);
+        auto& x = strip(e);
+        std::string name = num;
+        if (auto sym = x.getSymbolReference()) name = std::string(sym->name);
+        else if (x.type->isEnum() || e.type->isEnum()) {
+            auto& t = (x.type->isEnum() ? x.type : e.type)->getCanonicalType().as<EnumType>();
+            for (auto& ev : t.values())
+                if (ev.getValue().isInteger() && ev.getValue().integer().toString(LiteralBase::Decimal, false) == num) name = std::string(ev.name);
+        }
+        return std::pair<std::string, std::string>{num, name};
+    }
+
+    // 조건식에서 "상태 == 상수"를 골라 at에 넣고, 나머지는 글자로 돌려준다.
+    std::string splitCond(Ctx& c, const Expression& e, std::vector<At>& at) {
+        auto& x = strip(e);
+        if (x.kind == ExpressionKind::BinaryOp) {
+            auto& b = x.as<BinaryExpression>();
+            if (b.op == BinaryOperator::LogicalAnd) return both(splitCond(c, b.left(), at), splitCond(c, b.right(), at));
+            if (b.op == BinaryOperator::Equality || b.op == BinaryOperator::CaseEquality)
+                for (auto [l, k] : {std::pair{&b.left(), &b.right()}, std::pair{&b.right(), &b.left()}}) {
+                    int n = stateNet(c, *l);
+                    if (n < 0) continue;
+                    if (auto v = constOf(c, *k); v && v->first != "x") {
+                        c.stateValues[n].emplace(v->first, v->second);
+                        auto t = textOf(x);
+                        at.push_back({n, {v->first}, false, t.empty() ? "..." : paren(t)});
+                        return "";
+                    }
+                }
+        }
+        auto t = textOf(x);
+        return t.empty() ? "..." : paren(t);
+    }
+
+    void stateAssign(Ctx& c, const AssignmentExpression& a, std::vector<At> at, std::string cond, bool ff, bool reset) {
+        int n = stateNet(c, a.left());
+        if (n < 0) return;
+        int line = int(sm.getLineNumber(sm.getFullyOriginalLoc(a.sourceRange.start())));
+        auto leaf = [&](auto& self, const Expression& e, std::vector<At> at, std::string cond) -> void {
+            auto& x = strip(e);
+            if (x.kind == ExpressionKind::ConditionalOp) {
+                auto& q = x.as<ConditionalExpression>();
+                auto yes = at;
+                std::string t;
+                for (auto& k : q.conditions) t = both(t, splitCond(c, *k.expr, yes));
+                bool pure = t.empty();
+                self(self, q.left(), yes, both(cond, t));
+                if (pure && yes.size() == at.size() + 1) { yes.back().other = true; yes.back().text = "!" + yes.back().text; self(self, q.right(), yes, cond); }
+                else self(self, q.right(), at, both(cond, t.empty() ? "otherwise" : negate(t)));
+                return;
+            }
+            if (auto v = constOf(c, e)) {
+                if (v->first != "x") c.stateAssigns.push_back({n, at, v->first, cond, ff, reset, false, line});
+                if (v->first != "x") c.stateValues[n].emplace(v->first, v->second);
+                return;
+            }
+            int from = stateNet(c, x);
+            if (from >= 0) { if (from == n) return; if (ff && !reset) c.nextOf[n].push_back(from); else c.stateAssigns.push_back({n, at, "", cond, ff, reset, false, line, from}); return; }
+            bool counts = false;
+            for (int q : netsIn(c, x)) counts |= q == n;
+            c.stateAssigns.push_back({n, at, "", cond, ff, reset, counts, line});
+        };
+        leaf(leaf, a.right(), std::move(at), std::move(cond));
+    }
+
+    void stateWalk(Ctx& c, const Statement& s, std::vector<At> at, std::string cond, bool ff, bool reset, const std::string& rst) {
+        switch (s.kind) {
+            case StatementKind::Block: stateWalk(c, s.as<BlockStatement>().body, at, cond, ff, reset, rst); break;
+            case StatementKind::List:
+                for (auto x : s.as<StatementList>().list) stateWalk(c, *x, at, cond, ff, reset, rst);
+                break;
+            case StatementKind::ExpressionStatement: {
+                auto& e = s.as<ExpressionStatement>().expr;
+                if (e.kind == ExpressionKind::Assignment) stateAssign(c, e.as<AssignmentExpression>(), at, cond, ff, reset);
+                break;
+            }
+            case StatementKind::Conditional: {
+                auto& x = s.as<ConditionalStatement>();
+                // "=== 1'bx" 검사는 시뮬레이션에서만 참이다.
+                if (auto& q = strip(*x.conditions[0].expr); q.kind == ExpressionKind::BinaryOp && q.as<BinaryExpression>().op == BinaryOperator::CaseEquality)
+                    if (auto v = constOf(c, q.as<BinaryExpression>().right()); v && v->first == "x") {
+                        if (x.ifFalse) stateWalk(c, *x.ifFalse, at, cond, ff, reset, rst);
+                        break;
+                    }
+                bool isRst = false;
+                if (ff && !rst.empty())
+                    for (auto& k : x.conditions)
+                        k.expr->visitSymbolReferences([&](const Expression&, const Symbol& y) { isRst |= y.name == rst; });
+                if (isRst) {
+                    stateWalk(c, x.ifTrue, at, cond, ff, true, "");
+                    if (x.ifFalse) stateWalk(c, *x.ifFalse, at, cond, ff, reset, "");
+                    break;
+                }
+                auto yes = at;
+                std::string t;
+                for (auto& k : x.conditions) t = both(t, splitCond(c, *k.expr, yes));
+                stateWalk(c, x.ifTrue, yes, both(cond, t), ff, reset, rst);
+                if (!x.ifFalse) break;
+                // 조건이 "상태 == 상수" 하나뿐이면 else는 나머지 상태다.
+                if (t.empty() && yes.size() == at.size() + 1) { yes.back().other = true; yes.back().text = "!" + yes.back().text; stateWalk(c, *x.ifFalse, yes, cond, ff, reset, rst); }
+                else stateWalk(c, *x.ifFalse, at, both(cond, t.empty() ? "otherwise" : negate(t)), ff, reset, rst);
+                break;
+            }
+            case StatementKind::Case: {
+                auto& x = s.as<CaseStatement>();
+                int n = stateNet(c, x.expr);
+                std::vector<std::string> all;
+                std::vector<std::vector<std::string>> vals;
+                bool ok = n >= 0;
+                for (auto& g : x.items) {
+                    vals.emplace_back();
+                    for (auto e : g.expressions) {
+                        auto v = constOf(c, *e);
+                        if (!v) { ok = false; continue; }
+                        if (v->first == "x") continue;
+                        if (ok) c.stateValues[n].emplace(v->first, v->second);
+                        vals.back().push_back(v->first);
+                        all.push_back(v->first);
+                    }
+                }
+                for (size_t i = 0; i < x.items.size(); i++) {
+                    auto in = at;
+                    std::string t = cond;
+                    auto l = textOf(x.expr);
+                    std::string q;
+                    for (auto e : x.items[i].expressions) q += (q.empty() ? "" : ", ") + textOf(*e);
+                    std::string is = l.empty() || q.empty() ? "..." : l == "1'b1" ? paren(q) : "(" + l + " == " + q + ")";
+                    if (ok) in.push_back({n, vals[i], false, is});
+                    else t = both(cond, is);
+                    if (!ok || !vals[i].empty()) stateWalk(c, *x.items[i].stmt, in, t, ff, reset, rst);
+                }
+                if (x.defaultCase) {
+                    if (ok) at.push_back({n, all, true, "otherwise"});
+                    stateWalk(c, *x.defaultCase, at, ok ? cond : both(cond, "otherwise"), ff, reset, rst);
+                }
+                break;
+            }
+            default: break;
+        }
+    }
+
+    // 여러 칸짜리 저장 배열의 인덱스로 쓰인 신호를 모은다.
+    template<typename T>
+    void arrayUses(Ctx& c, const T& node) {
+        auto note = [&](const Expression& e, bool write) {
+            const Expression* p = &e;
+            while (true) {
+                if (p->kind == ExpressionKind::RangeSelect) p = &p->as<RangeSelectExpression>().value();
+                else if (p->kind == ExpressionKind::MemberAccess) p = &p->as<MemberAccessExpression>().value();
+                else if (p->kind == ExpressionKind::ElementSelect) {
+                    auto& x = p->as<ElementSelectExpression>();
+                    auto& v = strip(x.value());
+                    if (v.kind == ExpressionKind::NamedValue && x.type->getBitstreamWidth() > 1) {
+                        auto& s = v.as<NamedValueExpression>().symbol;
+                        if (isSignal(s) && !isLocalVar(s))
+                            for (int n : netsIn(c, x.selector())) (write ? c.arrays[&s].first : c.arrays[&s].second).insert(n);
+                    }
+                    p = &x.value();
+                }
+                else break;
+            }
+        };
+        auto v = makeVisitor(
+            [&](auto& self, const AssignmentExpression& a) {
+                note(a.left(), true);
+                a.right().visit(self);
+            },
+            [&](auto& self, const ElementSelectExpression& x) {
+                note(x, false);
+                self.visitDefault(x);
+            });
+        node.visit(v);
+    }
+
+    // 자기 값에서 다음 값이 나오는 레지스터 (포인터, 카운터)
+    static bool feedsItself(Ctx& c, int n) {
+        std::set<int> seen;
+        std::vector<int> cur{n};
+        for (int step = 0; step < 4; step++) {
+            std::vector<int> next;
+            for (int x : cur)
+                for (int y : c.deps[x]) {
+                    if (y == n) return true;
+                    if (seen.insert(y).second && seen.size() < 200) next.push_back(y);
+                }
+            cur = std::move(next);
+        }
+        return false;
+    }
+
+    void classify(Ctx& c) {
+        auto& m = mods[c.id];
+        std::map<int, const Symbol*> regNet;
+        for (auto& [sym, idx] : c.regOf) if (m.regs[idx].kind != 'l') regNet[netFor(c, sym)] = sym;
+        findFsms(c, regNet);
+
+        // 배열을 서로 다른 두 포인터 레지스터로 쓰고 읽으면 FIFO, 그 밖의 인덱스면 메모리
+        std::set<int> inputs;
+        for (size_t i = 0; i < m.ports.size(); i++)
+            if (m.portNet[i] >= 0 && m.ports[i].dir == 'i' && m.ports[i].width > 1) inputs.insert(find(c, m.portNet[i]));
+        auto pointers = [&](const std::set<int>& idx) {
+            std::set<int> out, cur = idx;
+            for (int step = 0; step < 3; step++) {
+                std::set<int> next;
+                for (int n : cur) {
+                    if (inputs.count(n)) return std::set<int>{};
+                    if (regNet.count(n)) { if (feedsItself(c, n)) out.insert(n); }
+                    else for (int y : c.deps[n]) next.insert(y);
+                }
+                cur = std::move(next);
+            }
+            return out;
+        };
+        uint64_t bits = 0, rest = 0;
+        for (auto& [sym, idx] : c.regOf) {
+            if (m.regs[idx].kind == 'l') continue;
+            uint64_t w = widthOf(sym->as<ValueSymbol>().getType());
+            auto it = c.arrays.find(sym);
+            if (it == c.arrays.end()) { rest += w; continue; }
+            bits += w;
+            auto w1 = pointers(it->second.first), r1 = pointers(it->second.second);
+            for (int a : w1) for (int b : r1)
+                if (a != b && m.type.empty()) {
+                    m.type = "fifo";
+                    m.why = "array " + std::string(sym->name) + " written at " + m.nets[a].name + " and read at " + m.nets[b].name;
+                }
+        }
+        if (m.type.empty() && m.fsms.empty() && bits >= 64 && bits >= 4 * rest) {
+            m.type = "mem";
+            m.why = "indexed storage of " + std::to_string(bits) + " bits";
+        }
+    }
+
+    void findFsms(Ctx& c, const std::map<int, const Symbol*>& regNet) {
+        auto& m = mods[c.id];
+        for (auto& [s0, names] : c.stateValues) {
+            int s = find(c, s0);
+            if (m.nets[s].width > 256) continue;
+            // 상태를 담는 FF와 다음 상태 신호를 찾는다.
+            std::set<int> next;
+            std::string resetVal;
+            if (regNet.count(s)) {
+                next.insert(s);
+                for (auto& [r, v] : c.nextOf) if (find(c, r) == s) for (int n : v) next.insert(find(c, n));
+            }
+            else {
+                // 상태 FF가 별도 모듈(prim_sparse_fsm_flop 등)에 있는 경우
+                for (auto& i : m.insts) {
+                    auto& k = mods[i.mod];
+                    if (k.kind == 'b' || k.totMem || (k.totFf != m.nets[s].width && k.name.find("flop") == k.name.npos)) continue;
+                    bool out = false;
+                    for (auto& x : i.conns) out |= find(c, x.net) == s && k.ports[x.port].dir == 'o' && k.ports[x.port].width == m.nets[s].width;
+                    if (!out) continue;
+                    for (auto& x : i.conns)
+                        if (k.ports[x.port].dir == 'i' && k.ports[x.port].width == m.nets[s].width) next.insert(find(c, x.net));
+                    for (auto& [pn, pv] : k.params) if (pn == "ResetValue" || pn == "ResetVal") resetVal = pv;
+                }
+            }
+            if (next.empty()) continue;
+
+            std::map<std::string, std::string> label;  // 값 -> 이름
+            std::vector<std::string> order;
+            auto add = [&](const std::string& v, const std::string& n) {
+                auto [it, fresh] = label.emplace(v, n);
+                if (fresh) order.push_back(v);
+                else if (isdigit(static_cast<unsigned char>(it->second[0]))) it->second = n;
+            };
+            std::set<std::string> tested, targets;
+            for (auto& [n, vals] : c.stateValues)
+                if (find(c, n) == s || next.count(find(c, n)))
+                    for (auto& [v, nm] : vals) { add(v, nm); if (find(c, n) == s) tested.insert(v); }
+            bool bad = false;
+            std::string reset;
+            struct Move { std::vector<std::string> from; bool any; const StateAssign* a; std::string cond; };
+            std::vector<Move> moves;
+            // 다음 상태가 중간 신호를 거치면(nxt = after_idle) 그 신호의 대입까지 따라간다.
+            std::deque<StateAssign> flat;
+            int open = 0;
+            bool traced = false;
+            auto expand = [&](auto& self, const StateAssign& a, int depth) -> void {
+                if (a.via < 0 || !a.value.empty()) { flat.push_back(a); return; }
+                int v = find(c, a.via);
+                if (v == s || next.count(v)) return;
+                std::vector<const StateAssign*> src;
+                for (auto& b : c.stateAssigns) if (!b.ff && find(c, b.net) == v) src.push_back(&b);
+                if (src.empty() || depth > 2) { open++; return; }
+                traced = true;
+                for (auto b : src) {
+                    StateAssign x = *b;
+                    x.at.insert(x.at.begin(), a.at.begin(), a.at.end());
+                    x.cond = both(a.cond, b->cond.empty() && b->at.empty() && src.size() > 1 ? "otherwise" : b->cond);
+                    self(self, x, depth + 1);
+                }
+            };
+            for (auto& a : c.stateAssigns) if (next.count(find(c, a.net))) expand(expand, a, 0);
+            for (auto& a : flat) for (auto& [v, nm] : c.stateValues[a.net]) if (v == a.value) add(v, nm);
+            for (auto& a : flat) {
+                if (a.counts) { bad = true; break; }
+                if (a.value.empty()) { open += !a.reset; continue; }
+                if (a.reset) { reset = a.value; continue; }
+                Move mv{{}, true, &a, ""};
+                for (auto& q : a.at) {
+                    if (find(c, q.net) != s) { mv.cond = both(mv.cond, q.text); continue; }
+                    std::vector<std::string> v;
+                    for (auto& x : order)
+                        if ((std::find(q.vals.begin(), q.vals.end(), x) != q.vals.end()) != q.other &&
+                            (mv.any || std::find(mv.from.begin(), mv.from.end(), x) != mv.from.end()))
+                            v.push_back(x);
+                    mv.from = std::move(v);
+                    mv.any = false;
+                }
+                mv.cond = both(mv.cond, a.cond);
+                targets.insert(a.value);
+                moves.push_back(std::move(mv));
+            }
+            // 이름 없는 one-hot 값이 다른 신호를 거쳐 정해지면 대개 중재기(arbiter)의 grant 기록이다.
+            bool words = false;
+            for (auto& [v, n] : label) words |= !isdigit(static_cast<unsigned char>(n[0]));
+            if (traced && !words) continue;
+            if (bad || tested.empty() || targets.size() < 2 || order.size() < 2) continue;
+            if (reset.empty() && !resetVal.empty()) {
+                // 파라미터 값은 10'b...처럼 적혀 있으므로 이름의 값과 비교하려면 숫자로 읽어야 한다.
+                for (auto& v : order)
+                    if (sameNumber(resetVal, v)) reset = v;
+            }
+            std::map<std::string, int> id;
+            Fsm f;
+            f.name = m.nets[s].name;
+            f.open = open;
+            for (auto& v : order) { id[v] = int(f.states.size()); f.states.push_back(label[v]); }
+            if (id.count(reset)) f.reset = id[reset];
+            std::set<std::string> settled;  // 조건 없이 다음 상태가 정해지는 상태
+            // 숫자만 비교하는 1비트 플래그나 설정값은 상태로 보지 않는다.
+            size_t linked = 0, named = 0;
+            for (auto& [v, n] : label) named += !isdigit(static_cast<unsigned char>(n[0]));
+            if (named < 2 && order.size() < 3) continue;
+            std::set<int> left;  // 그 상태일 때의 다음 상태가 적혀 있는 상태
+            auto edge = [&](int from, int to, const std::string& text, int line) {
+                auto cond = bare(text);
+                if (from == to) return;
+                linked++;
+                for (auto& e : f.edges)
+                    if (e.from == from && e.to == to) {
+                        if (e.cond.empty() || cond.empty()) e.cond.clear();
+                        else if (e.cond.size() < 400 && e.cond.find(cond) == e.cond.npos) e.cond += "\n" + cond;
+                        return;
+                    }
+                f.edges.push_back({from, to, cond, line});
+            };
+            for (auto& mv : moves)
+                if (!mv.any)
+                    for (auto& v : mv.from) {
+                        if (mv.cond.empty()) settled.insert(v);
+                        if (id[v] != id[mv.a->value] && mv.from.size() * 2 <= order.size() + 1) left.insert(id[v]);
+                        edge(id[v], id[mv.a->value], mv.cond, mv.a->line);
+                    }
+            if (left.size() < 2) continue;
+            for (auto& mv : moves) {
+                if (!mv.any) continue;
+                if (!mv.cond.empty()) edge(-1, id[mv.a->value], mv.cond, mv.a->line);
+                else  // case 앞에 적은 기본 다음 상태
+                    for (auto& v : order)
+                        if (!settled.count(v)) edge(id[v], id[mv.a->value], "otherwise", mv.a->line);
+            }
+            if (linked < 2) continue;
+            if (std::any_of(m.fsms.begin(), m.fsms.end(), [&](auto& x) { return x.name == f.name; })) continue;
+            m.fsms.push_back(std::move(f));
+        }
+        if (!m.fsms.empty()) {
+            m.why = "state register " + m.fsms[0].name;
+            for (size_t i = 1; i < m.fsms.size(); i++) m.why += ", " + m.fsms[i].name;
+        }
+    }
+
+    static bool sameNumber(const std::string& lit, const std::string& dec) {
+        auto v = SVInt::fromString(lit);
+        return !v.hasUnknown() && v.toString(LiteralBase::Decimal, false) == dec;
+    }
+
+    // 구조로 알 수 없을 때는 이름과 포트 모양으로 판단한다.
+    void nameType(Module& m) {
+        std::vector<std::string> tok{""};
+        for (char ch : m.name) {
+            if (ch == '_') tok.push_back("");
+            else tok.back() += char(tolower(static_cast<unsigned char>(ch)));
+        }
+        bool fifo = false, ram = false, other = false, bridge = false;
+        for (auto& t : tok) {
+            bridge |= t == "adapter" || t == "adaptor";
+            if (t.size() >= 4 && t.compare(t.size() - 4, 4, "fifo") == 0) { fifo = true; other = false; }
+            for (auto x : {"ram", "rom"}) {
+                size_t p = t.find(x);
+                if (p == t.npos) continue;
+                auto pre = t.substr(0, p), post = t.substr(p + strlen(x));
+                bool pick = pre.empty() || pre == "s" || pre == "d" || pre == "sp" || pre == "dp" || pre == "tp" || pre == "flop" || pre == "nv" || pre == "e";
+                pick &= post.empty() || post == "dp" || post == "pdp" || post == "sdp" || post == "sp" || isdigit(static_cast<unsigned char>(post[0]));
+                if (pick) { ram = true; other = false; }
+            }
+            for (auto x : {"ctrl", "ctl", "control", "controller", "arb", "arbiter", "adapter", "adaptor", "if", "mux", "assert", "cfg", "init", "test", "reg", "regs", "cnt", "cntr", "counter", "compare", "gray", "sel", "intf", "pkg"}) other |= t == x;
+        }
+        if (m.type.empty() && (fifo || ram) && !other && !bridge) {
+            bool addr = false, same = false;
+            for (auto& p : m.ports) {
+                if (p.dir != 'i') continue;
+                std::string n = p.name;
+                for (auto& ch : n) ch = char(tolower(static_cast<unsigned char>(ch)));
+                addr |= n.find("addr") != n.npos || n.find("adr") != n.npos || n.find("_ad") != n.npos || n == "ra" || n == "wa" || n == "a" || n == "a_i";
+                if (p.width > 1) for (auto& q : m.ports) same |= q.dir == 'o' && q.width == p.width;
+            }
+            if (ram && (addr || same)) { m.type = "mem"; m.why = "module name and ports"; }
+            else if (fifo && !ram && (same || m.totFf)) { m.type = "fifo"; m.why = "module name and ports"; }
+        }
+        if (m.type.empty() && !m.fsms.empty()) m.type = "fsm";
     }
 
     static void addTo(std::vector<int>& v, int x) {
@@ -1163,6 +1710,18 @@ std::string moduleJson(const Module& m) {
     j.raw("],\"nd\":[");
     for (size_t i = 0; i < m.netDom.size(); i++)
         if (m.netDom[i] >= 0) { j.comma(); j.num(i).raw(",").num(uint64_t(m.netDom[i])); }
+    j.raw("],\"fsm\":[");
+    for (auto& f : m.fsms) {
+        j.comma();
+        j.raw("{\"n\":").str(f.name).raw(",\"o\":").num(uint64_t(f.open)).raw(",\"r\":").raw(std::to_string(f.reset)).raw(",\"s\":[");
+        for (auto& x : f.states) { j.comma(); j.str(x); }
+        j.raw("],\"t\":[");
+        for (auto& e : f.edges) {
+            j.comma();
+            j.raw("[").raw(std::to_string(e.from)).raw(",").num(uint64_t(e.to)).raw(",").str(e.cond).raw(",").num(uint64_t(e.line)).raw("]");
+        }
+        j.raw("]}");
+    }
     j.raw("],\"cdc\":[");
     for (auto& x : m.cdc) {
         j.comma();
@@ -1431,6 +1990,9 @@ Design analyze(const AnalyzeOptions& opt) {
         j.raw(",\"ff\":").num(m.ff).raw(",\"mem\":").num(m.mem).raw(",\"lat\":").num(m.latch);
         j.raw(",\"tff\":").num(m.totFf).raw(",\"tmem\":").num(m.totMem).raw(",\"tlat\":").num(m.totLatch);
         j.raw(",\"ti\":").num(m.totInst).raw(",\"dep\":").num(uint64_t(m.depth)).raw(",\"use\":").num(m.uses);
+        if (!m.type.empty()) j.raw(",\"ty\":").str(m.type).raw(",\"why\":").str(m.why);
+        if (m.totFsm + m.totFifo + m.totRam)
+            j.raw(",\"has\":[").num(m.totFsm).raw(",").num(m.totFifo).raw(",").num(m.totRam).raw("]");
         j.raw(",\"kids\":[");
         for (auto& i : m.insts) { j.comma(); j.raw("[").str(i.name).raw(",").num(uint64_t(i.mod)).raw("]"); }
         j.raw("]}");
