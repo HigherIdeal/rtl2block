@@ -66,6 +66,7 @@ struct Inst {
     int mod;
     int line = 0;
     std::vector<Conn> conns;
+    std::vector<std::string> overridden;  // 이 인스턴스에서 값을 바꾼 파라미터 이름
 };
 
 struct Net {
@@ -81,6 +82,19 @@ struct Reg {
     uint64_t bits = 0;
     char kind = 'f';  // f: FF, m: 메모리 배열, l: 래치
     std::string clock, edge, reset, resetName;
+    int clockNet = -1;
+};
+
+// 모듈 안에서 본 클럭 도메인. port가 있으면 실제 클럭은 상위에서 정해진다.
+struct Dom {
+    std::string name;
+    int port = -1;
+    uint64_t bits = 0;  // 이 도메인의 FF 비트 (하위 포함)
+};
+
+struct Cdc {
+    int net, from, to;
+    bool sync;  // 받는 쪽 이름에 sync가 있음
 };
 
 struct Module {
@@ -97,6 +111,13 @@ struct Module {
     uint64_t ff = 0, mem = 0, latch = 0;
     uint64_t totFf = 0, totMem = 0, totLatch = 0, totInst = 0;
     int depth = 0;
+    std::vector<Dom> doms;
+    std::vector<int> netDom;                    // net -> 도메인 (-1: 클럭 아님)
+    std::vector<int> through;                   // 출력 포트 -> 같은 클럭인 입력 포트
+    std::vector<std::vector<int>> portLaunch;   // 출력 포트를 구동하는 FF의 도메인
+    std::vector<std::vector<int>> portCapture;  // 입력 포트를 받는 FF의 도메인
+    std::vector<std::pair<int, int>> portComb;  // 조합 경로 (입력 포트, 출력 포트)
+    std::vector<Cdc> cdc;
     uint64_t uses = 0;  // 선택한 top 아래 인스턴스 수
 };
 
@@ -121,6 +142,18 @@ bool looksReset(std::string s) {
     for (auto& c : s) c = char(tolower(c));
     return s.find("rst") != s.npos || s.find("reset") != s.npos || s.find("clr") != s.npos ||
            s.find("clear") != s.npos;
+}
+
+bool looksSync(std::string s) {
+    for (auto& c : s) c = char(tolower(c));
+    for (size_t p = s.find("sync"); p != s.npos; p = s.find("sync", p + 1))
+        if (p == 0 || s[p - 1] != 'a') return true;  // async는 제외
+    return false;
+}
+
+bool looksClock(std::string s) {
+    for (auto& c : s) c = char(tolower(c));
+    return s.find("clk") != s.npos || s.find("clock") != s.npos || s == "cp" || s == "ck" || s == "cpn";
 }
 
 std::string shortValue(const ConstantValue& v) {
@@ -222,6 +255,21 @@ private:
         std::unordered_map<const Symbol*, size_t> regOf;
         std::unordered_map<const Symbol*, std::vector<std::pair<uint64_t, uint64_t>>> regBits;
         std::set<int> clockNets, resetNets;
+        // 신호 흐름 그래프. 음수는 가상 노드(-1, -2, ...)다.
+        std::vector<std::pair<int, int>> comb;
+        struct Seq { int node, clock; bool sync; };
+        std::vector<Seq> captures, launches;
+        std::unordered_map<int, std::vector<int>> assignedFrom;
+        int virtuals = 0;
+        void flow(const std::vector<int>& from, const std::vector<int>& to) {
+            if (from.size() * to.size() <= 16) {
+                for (int a : from) for (int b : to) if (a != b) comb.push_back({a, b});
+                return;
+            }
+            int v = -++virtuals;
+            for (int a : from) comb.push_back({a, v});
+            for (int b : to) comb.push_back({v, b});
+        }
         Ctx(int id, const InstanceBodySymbol& b) : id(id), body(b) {}
     };
 
@@ -448,16 +496,21 @@ private:
                 }
                 case SymbolKind::PrimitiveInstance: {
                     bool first = true;
+                    std::vector<int> outs, ins;
                     for (auto e : s.as<PrimitiveInstanceSymbol>().getPortConnections()) {
                         if (e) {
                             auto& x = e->kind == ExpressionKind::Assignment
                                           ? e->as<AssignmentExpression>().left() : *e;
-                            for (int n : netsIn(c, x))
+                            for (int n : netsIn(c, x)) {
                                 (first ? mods[c.id].nets[n].logicDrives
                                        : mods[c.id].nets[n].logicUses) = true;
+                                (first ? outs : ins).push_back(n);
+                            }
                         }
                         first = false;
                     }
+                    c.flow(ins, outs);
+                    if (outs.size() == 1) c.assignedFrom[outs[0]] = ins;
                     break;
                 }
                 case SymbolKind::ProceduralBlock: addProcess(c, s.as<ProceduralBlockSymbol>()); break;
@@ -475,7 +528,10 @@ private:
                             join(c, n, netFor(c, &r.as<NamedValueExpression>().symbol));
                         else {
                             mods[c.id].nets[n].logicDrives = true;
-                            for (int u : netsIn(c, *init)) mods[c.id].nets[u].logicUses = true;
+                            auto from = netsIn(c, *init);
+                            for (int u : from) mods[c.id].nets[u].logicUses = true;
+                            c.flow(from, {n});
+                            c.assignedFrom[n] = from;
                         }
                     }
                     break;
@@ -486,8 +542,11 @@ private:
 
     void markLogic(Ctx& c, const Expression& e) {
         auto v = makeVisitor([&](auto& self, const AssignmentExpression& a) {
-            for (int n : netsIn(c, a.left())) mods[c.id].nets[n].logicDrives = true;
-            for (int n : netsIn(c, a.right())) mods[c.id].nets[n].logicUses = true;
+            auto to = netsIn(c, a.left()), from = netsIn(c, a.right());
+            for (int n : to) mods[c.id].nets[n].logicDrives = true;
+            for (int n : from) mods[c.id].nets[n].logicUses = true;
+            c.flow(from, to);
+            if (to.size() == 1) c.assignedFrom[to[0]] = from;
             a.right().visit(self);
         });
         e.visit(v);
@@ -504,6 +563,10 @@ private:
         out.name = instName(inst, c.body);
         out.mod = child;
         out.line = int(sm.getLineNumber(sm.getFullyOriginalLoc(inst.location)));
+        for (auto p : inst.body.getParameters())
+            if (!p->isLocalParam() && p->symbol.kind == SymbolKind::Parameter &&
+                p->symbol.as<ParameterSymbol>().isOverridden())
+                out.overridden.push_back(std::string(p->symbol.name));
         std::unordered_map<std::string_view, int> idx;
         for (size_t i = 0; i < mods[child].ports.size(); i++) idx.emplace(mods[child].ports[i].name, int(i));
         for (auto pc : inst.getPortConnections()) {
@@ -580,25 +643,46 @@ private:
                     (kind == ProceduralBlockKind::AlwaysFF || kind == ProceduralBlockKind::Always);
         bool isLatch = kind == ProceduralBlockKind::AlwaysLatch;
 
-        // 조건문, 우변 등에서 읽는 신호를 로직 사용으로 표시한다.
-        auto use = makeVisitor(
-            [&](auto& self, const AssignmentExpression& a) {
-                for (int n : netsIn(c, a.left())) mods[c.id].nets[n].logicDrives = true;
-                a.right().visit(self);
-            },
-            [&](auto&, const NamedValueExpression& e) {
-                if (isSignal(e.symbol) && !isLocalVar(e.symbol))
-                    mods[c.id].nets[netFor(c, &e.symbol)].logicUses = true;
-            },
-            [&](auto&, const HierarchicalValueExpression& e) {
-                if (isSignal(e.symbol)) mods[c.id].nets[netFor(c, &e.symbol)].logicUses = true;
-            });
-        st->visit(use);
-        if (!isFf && !isLatch) return;
-
         Reg proto;
         proto.kind = isLatch ? 'l' : 'f';
         if (isFf) describeClock(c, *st, edges, proto);
+
+        // 읽는 신호와 쓰는 신호를 모아 로직 사용과 신호 흐름으로 표시한다.
+        std::set<int> conds, written;
+        std::vector<std::pair<std::vector<int>, std::vector<int>>> moves;
+        auto use = makeVisitor(
+            [&](auto&, const AssignmentExpression& a) {
+                auto to = netsIn(c, a.left()), from = netsIn(c, a.right());
+                written.insert(to.begin(), to.end());
+                for (int n : from) mods[c.id].nets[n].logicUses = true;
+                moves.push_back({std::move(from), std::move(to)});
+            },
+            [&](auto&, const NamedValueExpression& e) {
+                if (isSignal(e.symbol) && !isLocalVar(e.symbol)) conds.insert(netFor(c, &e.symbol));
+            },
+            [&](auto&, const HierarchicalValueExpression& e) {
+                if (isSignal(e.symbol)) conds.insert(netFor(c, &e.symbol));
+            });
+        st->visit(use);
+        for (int n : conds) mods[c.id].nets[n].logicUses = true;
+        for (int n : written) mods[c.id].nets[n].logicDrives = true;
+        if (isFf) {
+            auto sync = [&](const std::vector<int>& to) {
+                for (int n : to) if (looksSync(mods[c.id].nets[n].name)) return true;
+                return looksSync(mods[c.id].name);
+            };
+            if (proto.clockNet >= 0) {
+                for (auto& [from, to] : moves)
+                    for (int n : from) c.captures.push_back({n, proto.clockNet, sync(to)});
+                for (int n : conds) c.captures.push_back({n, proto.clockNet, looksSync(mods[c.id].name)});
+                for (int n : written) c.launches.push_back({n, proto.clockNet, false});
+            }
+        }
+        else {
+            for (auto& [from, to] : moves) c.flow(from, to);
+            c.flow({conds.begin(), conds.end()}, {written.begin(), written.end()});
+        }
+        if (!isFf && !isLatch) return;
 
         EvalContext ec(ASTContext(*pb.getParentScope(), LookupLocation::max));
         auto grab = makeVisitor([&](auto&, const AssignmentExpression& a) {
@@ -666,7 +750,7 @@ private:
         r.edge = clk->pos ? "posedge" : "negedge";
         if (auto sym = clk->expr->getSymbolReference()) {
             r.clock = scopedName(*sym, c.body);
-            if (isSignal(*sym)) c.clockNets.insert(netFor(c, sym));
+            if (isSignal(*sym)) c.clockNets.insert(r.clockNet = netFor(c, sym));
         }
         if (r.reset == "none")
             for (auto y : cond)
@@ -720,23 +804,195 @@ private:
         for (int n : c.resetNets)
             if (!m.nets[remap[n]].role) m.nets[remap[n]].role = 'r';
 
+        for (auto& x : m.regs) if (x.clockNet >= 0) x.clockNet = remap[x.clockNet];
+
         // 하위 모듈의 clock/reset 포트에 이어진 net도 clock/reset이다.
         for (auto& i : m.insts)
             for (auto& x : i.conns)
                 if (char r = mods[i.mod].ports[x.port].role)
                     if (m.nets[x.net].width == 1 && !m.nets[x.net].role) m.nets[x.net].role = r;
+        inferBlackboxDirs(m);
+        std::sort(m.insts.begin(), m.insts.end(), [](auto& a, auto& b) { return a.name < b.name; });
+        clockDomains(c, m, remap);
         for (size_t i = 0; i < m.ports.size(); i++)
             if (m.portNet[i] >= 0) m.ports[i].role = m.nets[m.portNet[i]].role;
 
-        inferBlackboxDirs(m);
-
-        std::sort(m.insts.begin(), m.insts.end(), [](auto& a, auto& b) { return a.name < b.name; });
         m.totFf = m.ff; m.totMem = m.mem; m.totLatch = m.latch;
         for (auto& i : m.insts) {
             auto& k = mods[i.mod];
             m.totFf += k.totFf; m.totMem += k.totMem; m.totLatch += k.totLatch;
             m.totInst += 1 + k.totInst;
             m.depth = std::max(m.depth, k.depth + 1);
+        }
+    }
+
+    static void addTo(std::vector<int>& v, int x) {
+        if (v.size() < 8 && std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x);
+    }
+
+    // 클럭 도메인을 정하고, 도메인을 건너는 신호를 찾는다.
+    void clockDomains(Ctx& c, Module& m, const std::vector<int>& remap) {
+        const int N = int(m.nets.size());
+        std::vector<int> inPort(N, -1);
+        for (size_t i = 0; i < m.ports.size(); i++)
+            if (m.portNet[i] >= 0 && m.ports[i].dir == 'i') inPort[m.portNet[i]] = int(i);
+
+        // 클럭 게이트처럼 클럭 하나만 통과시키는 회로는 원래 클럭으로 거슬러 올라간다.
+        std::vector<int> from(N, -1);
+        for (auto& [to, srcs] : c.assignedFrom) {
+            int t = remap[to], pick = -1, cnt = 0;
+            if (m.nets[t].width != 1) continue;
+            for (int x : srcs) {
+                int n = remap[x];
+                if (n == t || n == pick || m.nets[n].width != 1) continue;
+                if (m.nets[n].role == 'c' || looksClock(m.nets[n].name)) { pick = n; cnt++; }
+            }
+            if (cnt == 1) from[t] = pick;
+        }
+        for (auto& i : m.insts) {
+            auto& k = mods[i.mod];
+            int only = -1, cnt = 0;
+            if (k.kind == 'b')
+                for (auto& x : i.conns)
+                    if (k.ports[x.port].dir == 'i' && looksClock(k.ports[x.port].name)) { only = x.net; cnt++; }
+            for (auto& x : i.conns) {
+                if (k.ports[x.port].dir != 'o' || k.ports[x.port].width != 1) continue;
+                if (k.kind == 'b') { if (cnt == 1 && only != x.net) from[x.net] = only; continue; }
+                int in = k.through[x.port];
+                if (in < 0) continue;
+                for (auto& y : i.conns) if (y.port == in && y.net != x.net) from[x.net] = y.net;
+            }
+        }
+        auto resolve = [&](int n) {
+            for (int k = 0; k < 64 && inPort[n] < 0 && from[n] >= 0; k++) n = from[n];
+            return n;
+        };
+        m.netDom.assign(N, -1);
+        auto domOf = [&](int n) {
+            int root = resolve(n);
+            if (m.netDom[root] < 0) {
+                m.netDom[root] = int(m.doms.size());
+                m.doms.push_back({m.nets[root].name, inPort[root], 0});
+                if (m.nets[root].width == 1) m.nets[root].role = 'c';
+            }
+            return m.netDom[n] = m.netDom[root];
+        };
+        for (auto& r : m.regs)
+            if (r.kind == 'f' && r.clockNet >= 0) m.doms[domOf(r.clockNet)].bits += r.bits;
+
+        // 신호 흐름 그래프: 노드 0..N-1은 net, 그 뒤는 가상 노드
+        const int V = N + c.virtuals;
+        auto node = [&](int x) { return x < 0 ? N - x - 1 : remap[x]; };
+        std::vector<std::vector<int>> fwd(V), bwd(V), launch(V), capture(V);
+        auto skip = [&](int n) { return n < N && m.nets[n].role != 0; };
+        auto edge = [&](int a, int b) {
+            if (a == b || skip(a) || skip(b)) return;
+            fwd[a].push_back(b);
+            bwd[b].push_back(a);
+        };
+        struct End { int net, dom; bool sync; };
+        std::vector<End> ends;
+        std::vector<std::vector<int>> maps(m.insts.size());
+        for (size_t q = 0; q < m.insts.size(); q++) {
+            auto& i = m.insts[q];
+            auto& k = mods[i.mod];
+            if (k.kind == 'b') continue;
+            std::unordered_map<int, std::vector<int>> at;
+            for (auto& x : i.conns) at[x.port].push_back(x.net);
+            for (auto& d : k.doms) {
+                int id = -1;
+                if (d.port >= 0 && at.count(d.port)) id = domOf(at[d.port][0]);
+                else {
+                    id = int(m.doms.size());
+                    m.doms.push_back({i.name + "." + d.name, -1, 0});
+                }
+                m.doms[id].bits += d.bits;
+                maps[q].push_back(id);
+            }
+        }
+        for (auto& [a, b] : c.comb) edge(node(a), node(b));
+        for (auto& x : c.launches) addTo(launch[node(x.node)], domOf(remap[x.clock]));
+        for (auto& x : c.captures) {
+            int n = node(x.node), d = domOf(remap[x.clock]);
+            if (skip(n) || looksReset(m.nets[n].name)) continue;
+            addTo(capture[n], d);
+            ends.push_back({n, d, x.sync});
+        }
+        for (size_t q = 0; q < m.insts.size(); q++) {
+            auto& i = m.insts[q];
+            auto& k = mods[i.mod];
+            if (k.kind == 'b') continue;
+            std::unordered_map<int, std::vector<int>> at;
+            for (auto& x : i.conns) at[x.port].push_back(x.net);
+            for (auto& x : i.conns) {
+                for (int d : k.portLaunch[x.port]) addTo(launch[x.net], maps[q][d]);
+                if (skip(x.net)) continue;
+                for (int d : k.portCapture[x.port]) {
+                    addTo(capture[x.net], maps[q][d]);
+                    ends.push_back({x.net, maps[q][d], looksSync(k.name) || looksSync(i.name)});
+                }
+            }
+            for (auto [a, b] : k.portComb)
+                if (at.count(a) && at.count(b))
+                    for (int x : at[a]) for (int y : at[b]) edge(x, y);
+        }
+        auto spread = [&](std::vector<std::vector<int>>& val, const std::vector<std::vector<int>>& next) {
+            std::vector<int> work;
+            for (int n = 0; n < V; n++) if (!val[n].empty()) work.push_back(n);
+            while (!work.empty()) {
+                int n = work.back();
+                work.pop_back();
+                for (int t : next[n]) {
+                    size_t before = val[t].size();
+                    for (int d : val[n]) addTo(val[t], d);
+                    if (val[t].size() != before) work.push_back(t);
+                }
+            }
+        };
+        spread(launch, fwd);
+        spread(capture, bwd);
+
+        std::set<std::tuple<int, int, int>> seen;
+        for (auto& e : ends)
+            for (int d : launch[e.net])
+                if (d != e.dom && seen.insert({e.net, d, e.dom}).second) m.cdc.push_back({e.net, d, e.dom, e.sync});
+
+        // 상위 모듈이 쓸 포트 요약
+        const size_t P = m.ports.size();
+        m.through.assign(P, -1);
+        m.portLaunch.assign(P, {});
+        m.portCapture.assign(P, {});
+        std::vector<int> outs, ins;
+        for (size_t i = 0; i < P; i++) {
+            int n = m.portNet[i];
+            if (n < 0) continue;
+            char d = m.ports[i].dir;
+            if (d == 'o' || d == 'b' || d == 'f') {
+                m.portLaunch[i] = launch[n];
+                outs.push_back(int(i));
+                int root = resolve(n);
+                if (d == 'o' && m.ports[i].width == 1 && inPort[root] >= 0) m.through[i] = inPort[root];
+            }
+            if (d == 'i' || d == 'b' || d == 'f') { m.portCapture[i] = capture[n]; ins.push_back(int(i)); }
+        }
+        // 입력에서 출력까지의 조합 경로. 너무 크면 생략한다 (CDC 후보를 놓칠 수 있음).
+        std::vector<int> stamp(V, -1);
+        size_t budget = 20000000;
+        for (int in : ins) {
+            int s0 = m.portNet[in];
+            if (fwd[s0].empty() && std::none_of(outs.begin(), outs.end(), [&](int o) { return m.portNet[o] == s0 && o != in; })) continue;
+            std::vector<int> work{s0};
+            stamp[s0] = in;
+            while (!work.empty() && budget) {
+                int n = work.back();
+                work.pop_back();
+                for (int t : fwd[n]) {
+                    if (budget) budget--;
+                    if (stamp[t] != in) { stamp[t] = in; work.push_back(t); }
+                }
+            }
+            for (int o : outs)
+                if (o != in && stamp[m.portNet[o]] == in && m.portComb.size() < 20000) m.portComb.push_back({in, o});
         }
     }
 
@@ -794,7 +1050,13 @@ std::string moduleJson(const Module& m) {
         j.raw("{\"n\":").str(i.name).raw(",\"m\":").num(uint64_t(i.mod)).raw(",\"l\":").num(uint64_t(i.line));
         j.raw(",\"c\":[");
         for (auto& x : i.conns) { j.comma(); j.num(uint64_t(x.port)).raw(",").num(uint64_t(x.net)); }
-        j.raw("]}");
+        j.raw("]");
+        if (!i.overridden.empty()) {
+            j.raw(",\"o\":[");
+            for (auto& o : i.overridden) { j.comma(); j.str(o); }
+            j.raw("]");
+        }
+        j.raw("}");
     }
     j.raw("],\"nets\":[");
     for (auto& n : m.nets) {
@@ -809,10 +1071,64 @@ std::string moduleJson(const Module& m) {
         j.raw("[").str(r.name).raw(",").num(r.bits).raw(",").str(std::string(1, r.kind)).raw(",")
             .str(r.clock).raw(",").str(r.edge).raw(",").str(r.reset).raw(",").str(r.resetName).raw("]");
     }
+    j.raw("],\"doms\":[");
+    for (auto& x : m.doms) {
+        j.comma();
+        j.raw("[").str(x.name).raw(",").raw(std::to_string(x.port)).raw(",").num(x.bits).raw("]");
+    }
+    j.raw("],\"nd\":[");
+    for (size_t i = 0; i < m.netDom.size(); i++)
+        if (m.netDom[i] >= 0) { j.comma(); j.num(i).raw(",").num(uint64_t(m.netDom[i])); }
+    j.raw("],\"cdc\":[");
+    for (auto& x : m.cdc) {
+        j.comma();
+        j.raw("[").num(uint64_t(x.net)).raw(",").num(uint64_t(x.from)).raw(",").num(uint64_t(x.to))
+            .raw(x.sync ? ",1]" : ",0]");
+    }
     return j.raw("]}").s;
 }
 
-struct Problem { std::string file; size_t line; std::string msg; };
+// top부터 내려가며 실제 클럭 이름으로 바꿔, 정말 다른 클럭 사이인 것만 남긴다.
+// 같은 모듈에 같은 클럭이 들어오는 인스턴스는 한 번만 보고한다.
+struct CdcWalk {
+    const std::deque<Module>& mods;
+    std::set<std::string> visited;
+    Json out;
+    size_t rows = 0;
+    static constexpr size_t limit = 5000;
+
+    void walk(int id, const std::string& path, const std::vector<std::string>& portClock) {
+        auto& m = mods[id];
+        if (m.kind == 'b' || m.doms.empty()) return;
+        std::vector<std::string> name(m.doms.size());
+        std::string key = std::to_string(id);
+        for (size_t d = 0; d < name.size(); d++) {
+            int p = m.doms[d].port;
+            name[d] = p >= 0 && p < int(portClock.size()) && !portClock[p].empty() ? portClock[p]
+                                                                                   : path + "\n" + m.doms[d].name;
+            if (p >= 0) key += "|" + name[d];
+        }
+        if (!visited.insert(key).second) return;
+        for (auto& x : m.cdc) {
+            if (name[x.from] == name[x.to]) continue;
+            if (rows++ >= limit) continue;
+            out.comma();
+            out.raw("[").str(path).raw(",").num(uint64_t(x.net)).raw(",").str(m.nets[x.net].name).raw(",")
+                .num(m.nets[x.net].width).raw(",").str(name[x.from]).raw(",").str(name[x.to])
+                .raw(x.sync ? ",1]" : ",0]");
+        }
+        for (auto& i : m.insts) {
+            auto& k = mods[i.mod];
+            if (k.doms.empty()) continue;
+            std::vector<std::string> pc(k.ports.size());
+            for (auto& x : i.conns)
+                if (m.netDom[x.net] >= 0 && pc[x.port].empty()) pc[x.port] = name[m.netDom[x.net]];
+            walk(i.mod, path + "\n" + i.name, pc);
+        }
+    }
+};
+
+struct Problem { size_t count = 0; std::vector<std::pair<size_t, std::string>> first; };
 
 bool hasExt(const fs::path& p, std::initializer_list<const char*> exts) {
     auto e = p.extension().string();
@@ -828,7 +1144,47 @@ std::string csvCell(std::string s) {
     return o + "\"";
 }
 
+// 폴더 아래의 RTL 파일을 찾는다. source가 거짓이면 헤더다.
+void collect(const AnalyzeOptions& opt, const fs::path& root,
+             const std::function<void(const fs::path&, bool)>& found) {
+    std::error_code ec;
+    auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
+    for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        auto& p = it->path();
+        std::error_code e2;
+        if (it->is_directory(e2)) {
+            auto name = p.filename().string();
+            if (name == ".git" || name == ".svn") it.disable_recursion_pending();
+            continue;
+        }
+        bool source = hasExt(p, {".v", ".sv"});
+        if (!source && !hasExt(p, {".vh", ".svh", ".h", ".inc"})) continue;
+        auto rel = "/" + u8(p.lexically_relative(root));  // "/tb/"가 최상위 폴더에도 맞도록
+        if (std::none_of(opt.excludes.begin(), opt.excludes.end(),
+                         [&](auto& x) { return !x.empty() && rel.find(x) != rel.npos; }))
+            found(p, source);
+    }
+}
+
 }  // namespace
+
+uint64_t fingerprint(const AnalyzeOptions& opt, const std::vector<std::string>& files) {
+    std::set<std::string> all(files.begin(), files.end());
+    std::error_code ec;
+    auto root = fs::weakly_canonical(fs::path(opt.root), ec);
+    if (opt.filelists.empty()) collect(opt, root, [&](const fs::path& p, bool) { all.insert(p.string()); });
+    for (auto& f : opt.filelists) all.insert(f);
+    uint64_t h = 14695981039346656037ull;
+    auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    for (auto& f : all) {
+        mix(std::hash<std::string>{}(f));
+        auto t = fs::last_write_time(f, ec);
+        mix(ec ? 0 : uint64_t(t.time_since_epoch().count()));
+        auto n = fs::file_size(f, ec);
+        mix(ec ? 0 : uint64_t(n));
+    }
+    return h;
+}
 
 Design analyze(const AnalyzeOptions& opt) {
     using clock = std::chrono::steady_clock;
@@ -843,22 +1199,10 @@ Design analyze(const AnalyzeOptions& opt) {
 
     std::vector<std::string> files;
     std::set<std::string> incs;
-    auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
-    for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        auto& p = it->path();
-        auto name = p.filename().string();
-        std::error_code e2;
-        if (it->is_directory(e2)) {
-            if (name == ".git" || name == ".svn") it.disable_recursion_pending();
-            continue;
-        }
-        auto rel = "/" + u8(p.lexically_relative(root));  // "/tb/"가 최상위 폴더에도 맞도록
-        bool skip = false;
-        for (auto& x : opt.excludes) if (!x.empty() && rel.find(x) != rel.npos) skip = true;
-        if (skip) continue;
-        if (hasExt(p, {".v", ".sv"})) files.push_back(p.string());
-        if (hasExt(p, {".v", ".sv", ".vh", ".svh", ".h", ".inc"})) incs.insert(p.parent_path().string());
-    }
+    collect(opt, root, [&](const fs::path& p, bool source) {
+        if (source) files.push_back(p.string());
+        incs.insert(p.parent_path().string());
+    });
     std::sort(files.begin(), files.end());
     if (!opt.filelists.empty()) files.clear();  // filelist를 주면 그 목록만 읽는다
     if (files.empty() && opt.filelists.empty()) {
@@ -887,6 +1231,9 @@ Design analyze(const AnalyzeOptions& opt) {
     (void)drv.parseAllSources();  // 문법 오류는 아래에서 목록으로 보고한다
 
     auto& sm = drv.sourceManager;
+    for (auto b : sm.getAllBuffers())
+        if (auto& f = sm.getFullPath(b); !f.empty()) d.files.push_back(f.string());
+    d.fingerprint = fingerprint(opt, d.files);
     auto relPath = [&](SourceLocation loc) {
         auto full = sm.getFullPath(sm.getFullyOriginalLoc(loc).buffer());
         auto r = full.lexically_relative(root);
@@ -913,16 +1260,17 @@ Design analyze(const AnalyzeOptions& opt) {
     }
     drv.syntaxTrees = kept;
 
-    std::vector<Problem> problems;
+    std::map<std::string, Problem> problems;
     size_t nErr = 0;
     for (auto& tree : drv.syntaxTrees)
         for (auto& dg : tree->diagnostics()) {
             if (!dg.isError()) continue;
             nErr++;
-            if (problems.size() < 500 && dg.location)
-                problems.push_back({relPath(dg.location),
-                                    sm.getLineNumber(sm.getFullyOriginalLoc(dg.location)),
-                                    drv.diagEngine.formatMessage(dg)});
+            if (!dg.location) continue;
+            auto& p = problems[relPath(dg.location)];
+            if (p.count++ < 5)
+                p.first.push_back({sm.getLineNumber(sm.getFullyOriginalLoc(dg.location)),
+                                   drv.diagEngine.formatMessage(dg)});
         }
 
     auto t1 = clock::now();
@@ -957,13 +1305,21 @@ Design analyze(const AnalyzeOptions& opt) {
     j.raw(",\"tops\":[");
     for (auto& [n, id] : tops) { j.comma(); j.raw("{\"n\":").str(n).raw(",\"m\":").num(uint64_t(id)).raw("}"); }
     j.raw("],\"errors\":").num(nErr).raw(",\"problems\":[");
-    for (auto& p : problems) { j.comma(); j.raw("[").str(p.file).raw(",").num(p.line).raw(",").str(p.msg).raw("]"); }
+    for (auto& [f, p] : problems) {
+        j.comma();
+        j.raw("[").str(f).raw(",").num(p.count).raw(",[");
+        for (auto& [l, msg] : p.first) { j.comma(); j.raw("[").num(l).raw(",").str(msg).raw("]"); }
+        j.raw("]]");
+    }
     j.raw("],\"dups\":[");
     for (auto& [n, fs_] : dups) {
         j.comma(); j.raw("[").str(n).raw(",").str(definedIn[n]);
         for (auto& f : fs_) j.raw(",").str(f);
         j.raw("]");
     }
+    CdcWalk cdc{an.mods, {}, {}};
+    cdc.walk(tops[0].second, tops[0].first, {});
+    j.raw("],\"cdcTotal\":").num(cdc.rows).raw(",\"cdc\":[").raw(cdc.out.s);
     j.raw("],\"modules\":[");
     d.ffCsv = "module,parameters,file,line,instances,ff_bits,memory_bits,latch_bits,"
               "total_ff_bits,total_memory_bits,total_latch_bits\n";
@@ -983,6 +1339,8 @@ Design analyze(const AnalyzeOptions& opt) {
         for (auto& i : m.insts) { j.comma(); j.raw("[").str(i.name).raw(",").num(uint64_t(i.mod)).raw("]"); }
         j.raw("]}");
         d.modules.push_back(moduleJson(m));
+        d.netNames.emplace_back();
+        if (m.uses) for (auto& n : m.nets) d.netNames.back().push_back(n.name);
         if (m.kind == 'm' && m.uses)
             d.ffCsv += csvCell(m.name) + "," + csvCell(ps) + "," + csvCell(m.file) + "," +
                        std::to_string(m.line) + "," + std::to_string(m.uses) + "," + std::to_string(m.ff) +

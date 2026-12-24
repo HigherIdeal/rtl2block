@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -6,6 +7,7 @@
 #include <mutex>
 #include <random>
 #include <sstream>
+#include <tuple>
 
 #include "analyze.h"
 #include "assets.h"
@@ -143,6 +145,40 @@ static std::string optionsJson(const AnalyzeOptions& o) {
            ",\"top\":" + jsonStr(o.top) + ",\"single\":" + (o.singleUnit ? "true" : "false") + "}";
 }
 
+// 옵션과 저장한 뷰를 사용자 설정 폴더에 보관한다. 포트가 매번 바뀌어 브라우저 저장소는 쓸 수 없다.
+static Response store(const Request& r) {
+    auto it = r.query.find("key");
+    if (it == r.query.end()) return error(400, "key가 없습니다");
+    uint64_t h = 14695981039346656037ull;  // 실행 환경이 달라도 같은 파일 이름이 나오도록 FNV-1a를 쓴다
+    for (unsigned char c : it->second) h = (h ^ c) * 1099511628211ull;
+#ifdef _WIN32
+    const char* base = getenv("APPDATA");
+    fs::path dir = fs::path(base ? base : ".") / APP_NAME;
+#else
+    const char *x = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+    fs::path dir = (x && *x ? fs::path(x) : fs::path(home ? home : ".") / ".config") / APP_NAME;
+#endif
+    char name[32];
+    snprintf(name, sizeof name, "%016llx.json", static_cast<unsigned long long>(h));
+    static std::mutex m;
+    std::lock_guard g(m);
+    if (r.method == "POST") {
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        auto tmp = dir / (std::string(name) + ".tmp");
+        std::ofstream f(tmp, std::ios::binary);
+        f << r.body;
+        f.close();
+        if (f) fs::rename(tmp, dir / name, ec);
+        if (!f || ec) return error(500, "설정을 저장하지 못했습니다: " + u8(dir));
+        return {200, "application/json; charset=utf-8", "{}"};
+    }
+    std::ifstream f(dir / name, std::ios::binary);
+    std::stringstream s;
+    s << f.rdbuf();
+    return {200, "application/json; charset=utf-8", s.str().empty() ? "null" : s.str()};
+}
+
 static Response api(const Request& r) {
     if (r.path == "/api/browse") {
         auto it = r.query.find("path");
@@ -184,6 +220,44 @@ static Response api(const Request& r) {
         if (id >= design.modules.size()) return error(404, "모듈이 없습니다");
         return {200, "application/json; charset=utf-8", design.modules[id]};
     }
+    if (r.path == "/api/signals") {  // 신호 이름 검색: [[모듈 id, net 번호, 이름], ...]
+        auto it = r.query.find("q");
+        std::string q = it == r.query.end() ? "" : it->second;
+        auto low = [](std::string s) { for (auto& c : s) c = char(tolower((unsigned char)c)); return s; };
+        q = low(q);
+        std::vector<std::tuple<int, size_t, size_t, std::string>> hits;  // 점수가 낮을수록 먼저
+        std::lock_guard g(lock);
+        for (size_t m = 0; !q.empty() && m < design.netNames.size(); m++)
+            for (size_t n = 0; n < design.netNames[m].size(); n++) {
+                auto s = low(design.netNames[m][n]);
+                size_t at = s.find(q);
+                if (at != s.npos) hits.push_back({s == q ? 0 : at == 0 ? 1 : 2, m, n, design.netNames[m][n]});
+            }
+        size_t keep = std::min<size_t>(hits.size(), 100);
+        std::partial_sort(hits.begin(), hits.begin() + long(keep), hits.end());
+        std::string o = "[";
+        for (size_t i = 0; i < keep; i++) {
+            auto& [s, m, n, name] = hits[i];
+            o += std::string(i ? "," : "") + "[" + std::to_string(m) + "," + std::to_string(n) + "," + jsonStr(name) + "]";
+        }
+        return {200, "application/json; charset=utf-8", o + "]"};
+    }
+    if (r.path == "/api/changed") {
+        AnalyzeOptions o;
+        std::vector<std::string> files;
+        uint64_t old;
+        {
+            std::lock_guard g(lock);
+            if (!design.ok) return {200, "application/json; charset=utf-8", "{\"changed\":false,\"ms\":0}"};
+            o = current; files = design.files; old = design.fingerprint;
+        }
+        auto t = std::chrono::steady_clock::now();
+        bool ch = fingerprint(o, files) != old;
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
+        return {200, "application/json; charset=utf-8",
+                std::string("{\"changed\":") + (ch ? "true" : "false") + ",\"ms\":" + std::to_string(ms) + "}"};
+    }
+    if (r.path == "/api/store") return store(r);
     if (r.path == "/api/ff.csv") {
         std::lock_guard g(lock);
         return {200, "text/csv; charset=utf-8", "\xEF\xBB\xBF" + design.ffCsv};
