@@ -74,7 +74,7 @@ const commonPrefix = a => { let p = a[0]; for (const s of a) while (!s.startsWit
 function bundledPorts(md) {
   return ['W', 'E'].map(side => {
     const m = md.ports.map((p, i) => i).filter(i => sideOf(md.ports[i].d) === side && !(O.hideClk && roleOf(md.ports[i])));
-    return { key: side, m, side, bundle: true, label: side === 'W' ? '입력' : '출력', w: m.reduce((s, i) => s + md.ports[i].w, 0), role: '' };
+    return { key: side, m, side, bundle: true, label: side === 'W' ? 'Inputs' : m.some(i => md.ports[i].d !== 'o') ? 'I/Os' : 'Outputs', w: m.reduce((s, i) => s + md.ports[i].w, 0), role: '' };
   }).filter(p => p.m.length);
 }
 // 블록에 보일 포트 목록. 묶음 하나가 포트 하나로 보인다.
@@ -90,12 +90,12 @@ function visiblePorts(path, md) {
       if (m.length === 1 || open)
         m.forEach((i, k) => out.push({ key: 'p' + i, group: open ? key : null, first: k === 0, m: [i], label: P[i].n, w: P[i].w, d: P[i].d, side: sideOf(P[i].d), role: roleOf(P[i]) }));
       else
-        out.push({ key, group: key, closed: true, m, label: m.rest ? '기타' : pre + '*', w: m.reduce((s, i) => s + P[i].w, 0), d: P[m[0]].d, side: sideOf(P[m[0]].d), role: '' });
+        out.push({ key, group: key, closed: true, m, label: m.rest ? 'others' : pre + '*', w: m.reduce((s, i) => s + P[i].w, 0), d: P[m[0]].d, side: sideOf(P[m[0]].d), role: '' });
     }
   }
   return out;
 }
-const portText = p => p.bundle ? `${p.label} ${p.m.length}개` : p.label + (p.closed ? ` (${p.m.length})` : p.w > 1 ? ` [${p.w - 1}:0]` : '');
+const portText = p => p.bundle ? `${p.label} (${p.m.length})` : p.label + (p.closed ? ` (${p.m.length})` : p.w > 1 ? ` [${p.w - 1}:0]` : '');
 
 /* ---------- 반복 인스턴스 묶기 ---------- */
 function makeBlocks(path, md) {
@@ -173,20 +173,20 @@ function legend() {
   if (O.color === 'ff') {
     const bar = el('div', 'ramp'); (O.dark ? RAMPD : RAMP).forEach(c => { const i = el('i'); i.style.background = c; bar.append(i); });
     const ax = el('div', 'ends'); ax.append(el('span', '', '0'), el('span', '', full(heatMax)));
-    g.append(el('b', '', 'FF 비트 (하위 포함)'), bar, ax, el('div', 'dim', '보이는 블록 기준, 제곱근 눈금'));
+    g.append(el('b', '', 'FF bits (incl. children)'), bar, ax, el('div', 'dim', 'Visible blocks, square-root scale'));
   } else {
-    g.append(el('b', '', '클럭 도메인 (FF 비트)'));
+    g.append(el('b', '', 'Clock domains (FF bits)'));
     domains.slice(0, 8).forEach(([n, b]) => { const r = el('div', 'key'), i = el('i'); i.style.background = domColor(n); r.append(i, el('span', '', tail(n)), el('span', 'dim', full(b))); r.title = shown(n); g.append(r); });
-    if (domains.length > 8) { const r = el('div', 'key'), i = el('i'); i.style.background = C.dim; r.append(i, el('span', '', `그 외 ${domains.length - 8}개`), el('span', 'dim', full(domains.slice(8).reduce((s, d) => s + d[1], 0)))); g.append(r); }
-    const r = el('div', 'key'); r.append(el('i', 'cdc'), el('span', '', 'CDC 후보가 있는 연결')); g.append(r);
+    if (domains.length > 8) { const r = el('div', 'key'), i = el('i'); i.style.background = C.dim; r.append(i, el('span', '', `${domains.length - 8} others`), el('span', 'dim', full(domains.slice(8).reduce((s, d) => s + d[1], 0)))); g.append(r); }
+    const r = el('div', 'key'); r.append(el('i', 'cdc'), el('span', '', 'Connection with CDC candidates')); g.append(r);
   }
 }
 
 /* ---------- 배치 ---------- */
 const HEAD = 34, FOOT = 18, PH = 17, elk = new ELK({ workerUrl: '/elk-worker.js' });
 const mctx = document.createElement('canvas').getContext('2d');
-// Times New Roman이 없는 RHEL에서는 글자 폭이 같은 Liberation Serif가 대신 쓰인다. 한글은 뒤쪽 글꼴로 나온다.
-const FONT = '"Times New Roman","Liberation Serif","Nimbus Roman","Malgun Gothic","Noto Sans CJK KR",serif';
+// Times New Roman이 없는 RHEL에서는 글자 폭이 같은 Liberation Serif가 대신 쓰인다. 한글 경로만 바탕체 계열로 나온다.
+const FONT = '"Times New Roman","Liberation Serif","Nimbus Roman",Batang,"Noto Serif CJK KR",serif';
 const textW = (t, px, bold) => { mctx.font = `${bold ? '600 ' : ''}${px}px ${FONT}`; return mctx.measureText(t).width; };
 const cache = new Map();                // 경로 -> { sig, layout }
 const nodes = new Map();                // 경로 -> { mod, inst, parent } (강조 추적과 검색용)
@@ -228,13 +228,16 @@ function makeEdges(md, blocks, blockPorts, ownPorts, used) {
       if (s === t || t.drv) continue;
       let a = s, b = t;
       // 배치 엔진 제약: 왼쪽 경계 포트는 시작점, 오른쪽 경계 포트는 끝점이어야 한다.
-      if ((a.b === -1 && a.p.side === 'E') || (b.b === -1 && b.p.side === 'W')) [a, b] = [b, a];
+      const swap = (a.b === -1 && a.p.side === 'E') || (b.b === -1 && b.p.side === 'W'); if (swap) [a, b] = [b, a];
       if ((a.b === -1 && a.p.side === 'E') || (b.b === -1 && b.p.side === 'W')) continue;
       if (a.b === b.b && a.p === b.p) continue;
       if (O.simple && a.b === b.b) continue;
       const k = a.b + '/' + a.p.key + '>' + b.b + '/' + b.p.key;
       let e = edges.get(k);
-      if (!e) edges.set(k, e = { a, b, nets: [], bits: 0, role });
+      if (!e) edges.set(k, e = { a, b, nets: [], bits: 0, role, toA: false, toB: false });
+      // 화살촉은 신호를 받는 쪽에만. 구동하는 쪽을 모르는 inout 연결은 양쪽에 그린다.
+      if (swap || !s.drv) e.toA = true;
+      if (!swap || !s.drv) e.toB = true;
       e.nets.push(n); e.bits += w; if (e.role !== role) e.role = '';
     }
   });
@@ -243,7 +246,7 @@ function makeEdges(md, blocks, blockPorts, ownPorts, used) {
   const pair = new Map();
   for (const e of [...edges.values()].sort((a, b) => b.bits - a.bits)) {
     const twin = e.a.b >= 0 && e.b.b >= 0 && pair.get(e.b.b + '>' + e.a.b);
-    if (twin) { twin.back = e.nets; twin.bits += e.bits; } else pair.set(e.a.b + '>' + e.b.b + (e.a.b < 0 || e.b.b < 0 ? e.a.p.key + e.b.p.key : ''), e);
+    if (twin) { twin.back = e.nets; twin.bits += e.bits; twin.toA ||= e.toB; twin.toB ||= e.toA; } else pair.set(e.a.b + '>' + e.b.b + (e.a.b < 0 || e.b.b < 0 ? e.a.p.key + e.b.p.key : ''), e);
   }
   return [...pair.values()];
 }
@@ -313,7 +316,7 @@ async function layout(path, modId) {
     edges: elkEdges,
     layoutOptions: {
       'elk.algorithm': 'layered', 'elk.direction': 'RIGHT', 'elk.edgeRouting': 'ORTHOGONAL', 'elk.separateConnectedComponents': 'false',
-      'elk.spacing.nodeNode': '34', 'elk.layered.spacing.nodeNodeBetweenLayers': '46', 'elk.spacing.edgeEdge': O.simple ? '15' : '9', 'elk.layered.spacing.edgeEdgeBetweenLayers': O.simple ? '12' : '9',
+      'elk.spacing.nodeNode': '34', 'elk.layered.spacing.nodeNodeBetweenLayers': O.simple ? '64' : '46', 'elk.spacing.edgeEdge': O.simple ? '15' : '9', 'elk.layered.spacing.edgeEdgeBetweenLayers': O.simple ? '12' : '9',
       'elk.spacing.edgeNode': '16', 'elk.layered.spacing.edgeNodeBetweenLayers': '16', 'elk.layered.thoroughness': edges.length > 400 ? '2' : '7', 'elk.padding': '[top=0,left=0,bottom=0,right=0]',
     },
   });
@@ -366,10 +369,13 @@ async function layout(path, modId) {
   H += 22;
   const lines = g.edges.map((ge, i) => {
     const pts = []; for (const s of ge.sections) pts.push(s.startPoint, ...(s.bendPoints || []), s.endPoint);
-    const xy = pts.map(q => [q.x + padX, q.y + padY]);
+    const xy = pts.map(q => [q.x + padX, q.y + padY]), e = edges[i];
+    // 배치 엔진의 포트는 폭이 1이라 선이 테두리에서 1만큼 떨어진다. 화살촉 끝이 테두리에 닿게 맞춘다.
+    for (const [q, end] of [[xy[0], e.a], [xy.at(-1), e.b]]) { const b = end.b >= 0 && boxes[end.b]; if (b) q[0] = Math.abs(q[0] - b.x) < Math.abs(q[0] - b.x - b.w) ? b.x : b.x + b.w; }
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const [x, y] of xy) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-    return { ...edges[i], pts: xy, bb: [x0, y0, x1, y1] };
+    return { ...e, pts: xy, bb: [x0, y0, x1, y1], dots: (ge.junctionPoints || []).map(q => [q.x + padX, q.y + padY]) };
   });
+  for (const p of ports) p.tip = lines.some(e => p.side === 'E' ? e.toB && e.b.b === -1 && e.b.p.key === p.key : e.toA && e.a.b === -1 && e.a.p.key === p.key);
   const lg = at.get('logic');
   // 다른 클럭 사이를 건너는 신호 (CDC 후보)
   const cross = new Map(); for (const [n, a, b, sync] of md.cdc) if (domName(path, md, a) !== domName(path, md, b)) cross.set(n, sync && (cross.get(n) ?? 1));
@@ -438,9 +444,23 @@ function portMark(p, x, y, west, a) {
 }
 function groupHit(p, path, x, y, w) {
   if (!p.group || V.k < .55) return;
-  hits.push({ x, y: y - 8 * V.k, w, h: 16 * V.k, cursor: 'pointer', tip: p.closed ? '누르면 포트 묶음을 펼칩니다' : '누르면 포트 묶음을 접습니다', act: () => toggle(S.groups, path + SEP + SEP + p.group, path) });
+  hits.push({ x, y: y - 8 * V.k, w, h: 16 * V.k, cursor: 'pointer', tip: p.closed ? 'Click to expand this port group' : 'Click to collapse this port group', act: () => toggle(S.groups, path + SEP + SEP + p.group, path) });
 }
 
+const lineW = bus => O.simple ? Math.max(.9, Math.min(1.4, V.k + .4) * (bus ? 1.7 : 1)) : bus ? Math.max(1.1, Math.min(4, 2.6 * V.k)) : Math.max(.6, Math.min(2, 1.1 * V.k));
+// 선의 마지막 점에 붙일 화살촉. 선이 화살촉을 뚫고 나오지 않도록 q의 끝점을 화살촉 뒤쪽으로 당긴다.
+function arrow(q, lw, inset) {
+  const [ax, ay] = q.at(-2), [bx, by] = q.at(-1), dx = Math.sign(bx - ax), dy = dx ? 0 : Math.sign(by - ay);
+  const X = bx - dx * inset, Y = by - dy * inset, room = Math.abs(bx - ax) + Math.abs(by - ay) - inset;
+  const len = Math.min((8 + lw * 2.2) * Math.min(1.3, Math.max(.45, V.k)), Math.max(3, room * .85)), half = Math.max(len * .36, lw * 1.2);
+  q[q.length - 1] = [X - dx * len * .8, Y - dy * len * .8];
+  return [X, Y, dx, dy, len, half];
+}
+function head([X, Y, dx, dy, len, half]) {
+  // 뒤쪽이 살짝 파인 논문 도면식 화살촉
+  const at = (l, h) => [X - dx * l - dy * h, Y - dy * l - dx * h];
+  ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(...at(len, half)); ctx.lineTo(...at(len * .8, 0)); ctx.lineTo(...at(len, -half)); ctx.fill();
+}
 // 버스 비트 수를 적을 자리. 블록, 다른 선, 다른 라벨과 겹치지 않는 곳을 고르고 없으면 적지 않는다.
 function busLabels(L) {
   const segs = [], put = [], many = L.lines.length > 400;
@@ -448,6 +468,8 @@ function busLabels(L) {
   const cross = (r, q, m) => r[0] < q[2] + m && r[2] > q[0] - m && r[1] < q[3] + m && r[3] > q[1] - m;
   const boxes = L.boxes.map(b => [b.x, b.y, b.x + b.w, b.y + b.h]);
   const out = [];
+  // 화살촉 자리는 비워 둔다.
+  for (const e of L.lines) for (const [on, p, q] of [[e.toB, e.pts.at(-1), e.pts.at(-2)], [e.toA, e.pts[0], e.pts[1]]]) if (on) { const x = p[0] - Math.sign(p[0] - q[0]) * 13; put.push([Math.min(x, p[0]), p[1] - 4, Math.max(x, p[0]), p[1] + 4]); }
   L.lines.forEach((e, n) => {
     if (e.bits < 2) return;
     const t = full(e.bits), tw = textW(t, 10);
@@ -480,16 +502,14 @@ function container(L, x, y, depth, info) {
     const cdc = O.color === 'clk' && e.cdc.length;
     const col = lit ? C.acc : cdc ? C.crit : e.role === 'c' ? C.clk : e.role === 'r' ? C.rst : e.bits > 1 ? C.bus : C.wire;
     ctx.strokeStyle = col; ctx.globalAlpha = lit ? 1 : hl ? .18 : lerp(.55, 1, smooth(.15, .5, k));
-    ctx.lineWidth = (O.simple ? Math.max(.9, Math.min(1.4, k + .4) * (e.bits > 1 ? 1.9 : 1)) : e.bits > 1 ? Math.max(1.1, Math.min(4, 2.6 * k)) : Math.max(.6, Math.min(2, 1.1 * k))) + (lit ? 1.2 : 0);
+    const lw = lineW(e.bits > 1) + (lit ? .8 : 0), inset = O.simple ? 0 : 2 * k * pa, q = e.pts.map(([a, b]) => [x + a * k, y + b * k]);
+    ctx.lineWidth = lw;
+    const heads = [];
+    if (k > .25) { if (e.toB && e.b.b !== -1) heads.push(arrow(q, lw, inset)); if (e.toA && e.a.b !== -1) { q.reverse(); heads.push(arrow(q, lw, inset)); } }
     if (cdc) ctx.setLineDash([7, 4]);
-    ctx.beginPath(); e.pts.forEach(([a, b], i) => i ? ctx.lineTo(x + a * k, y + b * k) : ctx.moveTo(x + a * k, y + b * k)); ctx.stroke(); ctx.setLineDash([]);
-    if (O.simple && k > .25) {
-      const tip = ([ax, ay], [bx, by]) => {   // a에서 b로 향하는 화살촉
-        const s = 9 * Math.min(1.4, k), dx = Math.sign(bx - ax), dy = dx ? 0 : Math.sign(by - ay), X = x + bx * k, Y = y + by * k;
-        ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(X - dx * s - dy * s * .36, Y - dy * s - dx * s * .36); ctx.lineTo(X - dx * s + dy * s * .36, Y - dy * s + dx * s * .36); ctx.fill();
-      };
-      const p = e.pts; if (e.b.b !== -1) tip(p.at(-2), p.at(-1)); if (e.back) tip(p[1], p[0]);
-    }
+    ctx.beginPath(); q.forEach(([a, b], i) => i ? ctx.lineTo(a, b) : ctx.moveTo(a, b)); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = col; heads.forEach(head);
+    if (k > .4) for (const [a, b] of e.dots) { ctx.beginPath(); ctx.arc(x + a * k, y + b * k, lw * .7 + 1.3, 0, 7); ctx.fill(); }
     ctx.globalAlpha = 1;
   };
   for (const e of L.lines) {
@@ -507,8 +527,11 @@ function container(L, x, y, depth, info) {
       const ex = x + (west ? p.lx + p.lw : p.lx) * k;
       const lit = net && p.m.some(i => net.has(L.md.ports[i].net));
       ctx.strokeStyle = lit ? C.acc : p.role === 'c' ? C.clk : p.role === 'r' ? C.rst : p.w > 1 ? C.bus : C.wire;
-      ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.55, 1, smooth(.15, .5, k)); ctx.lineWidth = Math.max(.6, (p.w > 1 ? 1.9 : 1) * Math.min(1.5, k)) + (lit ? 1.2 : 0);
-      ctx.beginPath(); ctx.moveTo(bx, py); ctx.lineTo(ex, py); ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.globalAlpha = lit ? 1 : hl ? .22 : lerp(.55, 1, smooth(.15, .5, k)); ctx.lineWidth = lineW(p.w > 1) + (lit ? .8 : 0);
+      const q = [[ex, py], [bx, py]], hd = p.tip && k > .25 && arrow(q, ctx.lineWidth, 0);
+      ctx.beginPath(); ctx.moveTo(...q[0]); ctx.lineTo(...q[1]); ctx.stroke();
+      if (hd) { ctx.fillStyle = ctx.strokeStyle; head(hd); }
+      ctx.globalAlpha = 1;
     }
     if (!p.bundle) portMark(p, bx, py, west, pa);
     const tx = west ? x + (p.lx != null ? p.lx + 6 : 8) * k : p.lx != null ? x + (p.lx + p.lw - 6) * k : bx - 8 * k, tw = textW(portText(p), 10) * k;
@@ -519,7 +542,7 @@ function container(L, x, y, depth, info) {
   if (L.logic) {
     const g = L.logic; ctx.fillStyle = C.black; ctx.strokeStyle = C.boxS; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
     ctx.fillRect(x + g.x * k, y + g.y * k, g.w * k, g.h * k); ctx.strokeRect(x + g.x * k, y + g.y * k, g.w * k, g.h * k); ctx.setLineDash([]);
-    label('내부 로직', x + (g.x + g.w / 2) * k, y + (g.y + g.h / 2) * k, 12 * k, C.dim, 'center', false, smooth(5, 8, 12 * k));
+    label('Logic', x + (g.x + g.w / 2) * k, y + (g.y + g.h / 2) * k, 12 * k, C.dim, 'center', false, smooth(5, 8, 12 * k));
   }
   for (const b of L.boxes) {
     const bx = x + b.x * k, by = y + b.y * k;
@@ -588,10 +611,10 @@ function solid(o, x, y) {
   if (tp && h > tp.px) label(tp.t, x + w / 2, lerp(mid, y + 12 * k, up), tp.px, ink, 'center', true);
   if (ma > .02) {
     if (sub) label(sub.t, x + w / 2, lerp(mid + 17 * k, y + 26 * k, up), sub.px, dim, 'center', false, ma, true);
-    if (badFiles.has(m.file)) label('⚠ 문법 오류', x + w / 2, y + h - 9 * k, 9 * k, heat ? ink : C.crit, 'center', true, ma);
+    if (badFiles.has(m.file)) label('Syntax error', x + w / 2, y + h - 9 * k, 9 * k, heat ? ink : C.crit, 'center', true, ma);
     if (m.tff) label(`FF ${fmt(ffOf(b))}b`, x + 8 * k, y + h - 9 * k, 10 * k, heat ? ink : C.ff, 'left', false, ma);
-    if (m.ti) label(`하위 ${fmt(m.ti)}`, x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
-    if (black) label('정의 없음', x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
+    if (m.ti) label(`${fmt(m.ti)} inst.`, x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
+    if (black) label('Undefined', x + w - 8 * k, y + h - 9 * k, 9 * k, dim, 'right', false, ma);
   }
   if (btn) toggleButton(x + w - bs / 2 - 4, y + bs / 2 + 4, bs, !o.inner, () => b.stack ? toggle(S.unstacked, b.path, b.path.slice(0, b.path.lastIndexOf(SEP))) : toggle(S.open, b.path, b.path));
 }
@@ -600,8 +623,8 @@ function solid(o, x, y) {
 let busyN = 0;
 const busy = async (msg, f) => {
   busyN++; const t = setTimeout(() => { $('busy').textContent = msg; $('busy').hidden = false; }, 150);
-  try { return await f(); } catch (e) { console.error(e); $('busy').textContent = '오류: ' + e.message; $('busy').hidden = false; setTimeout(() => $('busy').hidden = true, 6000); }
-  finally { clearTimeout(t); if (--busyN === 0 && !$('busy').textContent.startsWith('오류')) $('busy').hidden = true; }
+  try { return await f(); } catch (e) { console.error(e); $('busy').textContent = 'Error: ' + e.message; $('busy').hidden = false; setTimeout(() => $('busy').hidden = true, 6000); }
+  finally { clearTimeout(t); if (--busyN === 0 && !$('busy').textContent.startsWith('Error')) $('busy').hidden = true; }
 };
 let seq = 0;
 async function relayout() {
@@ -624,7 +647,7 @@ function locate(path) {
     L = b.inner;
   }
 }
-const toggle = (set, key, anchor) => busy('배치 중…', async () => {
+const toggle = (set, key, anchor) => busy('Laying out…', async () => {
   const a = locate(anchor), had = set.has(key);
   had ? set.delete(key) : set.add(key);
   if (!await relayout()) return;
@@ -686,9 +709,9 @@ cv.addEventListener('pointermove', e => {
   const h = hitAt(e.offsetX, e.offsetY), tip = $('tip');
   cv.style.cursor = h && (h.act || h.edge || (h.node && !h.bg)) ? 'pointer' : 'grab';
   let t = '';
-  if (h?.edge) t = h.edge.all.slice(0, 8).map(n => { const q = h.L.md.nets[n]; return q[0] + (q[1] > 1 ? ` [${q[1]}b]` : ''); }).join('\n') + (h.edge.all.length > 8 ? `\n외 ${h.edge.all.length - 8}개` : '') + (h.edge.cdc.length ? `\nCDC 후보 ${h.edge.cdc.length}개` : '');
+  if (h?.edge) t = h.edge.all.slice(0, 8).map(n => { const q = h.L.md.nets[n]; return q[0] + (q[1] > 1 ? ` [${q[1]}b]` : ''); }).join('\n') + (h.edge.all.length > 8 ? `\n+${h.edge.all.length - 8} more` : '') + (h.edge.cdc.length ? `\nCDC candidates: ${h.edge.cdc.length}` : '');
   else if (h?.tip) t = h.tip;
-  else if (h?.node && !h.bg) { const m = D.modules[h.node.mod]; t = m.n + '\n' + h.node.name + (m.k === 'b' ? '\n정의 없음' : `\nFF ${full(ffOf(h.node))}비트`); if (O.color === 'clk') t += domainMix(h.node).slice(0, 4).map(([n, v]) => `\n${short(n)}: ${full(v)}`).join(''); }
+  else if (h?.node && !h.bg) { const m = D.modules[h.node.mod]; t = m.n + '\n' + h.node.name + (m.k === 'b' ? '\nUndefined' : `\nFF ${full(ffOf(h.node))} bits`); if (O.color === 'clk') t += domainMix(h.node).slice(0, 4).map(([n, v]) => `\n${short(n)}: ${full(v)}`).join(''); }
   tip.hidden = !t; tip.textContent = t; tip.style.left = Math.min(e.offsetX + 14, VW - 220) + 'px'; tip.style.top = e.offsetY + 16 + 'px';
 });
 cv.addEventListener('pointerup', e => {
@@ -723,36 +746,36 @@ async function select(n) {
   sel = n; draw();
   const m = D.modules[n.mod], md = await getMod(n.mod), s = $('side');
   if (sel !== n) return;
-  s.replaceChildren(el('h3', '', m.n), el('div', 'dim', n.stack ? `같은 구조의 인스턴스 ${n.stack}개` : shown(n.path)));
-  s.append(el('div', 'dim', m.k === 'b' ? '정의를 찾지 못한 모듈입니다. 포트 방향은 연결로 추정했습니다.' : `${m.file}:${m.line}`));
+  s.replaceChildren(el('h3', '', m.n), el('div', 'dim', n.stack ? `${n.stack} identical instances` : shown(n.path)));
+  s.append(el('div', 'dim', m.k === 'b' ? 'Module definition not found. Port directions are inferred from the connections.' : `${m.file}:${m.line}`));
   const btns = el('div', 'row'); btns.style.marginTop = '8px';
   const add = (t, f) => { const b = el('button', '', t); b.onclick = f; btns.append(b); };
-  add('확대', () => zoomTo(locate(n.path)));
-  if (n.stackId) add('다시 묶기', () => toggle(S.unstacked, n.stackId, n.path.slice(0, n.path.lastIndexOf(SEP))));
+  add('Zoom in', () => zoomTo(locate(n.path)));
+  if (n.stackId) add('Stack again', () => toggle(S.unstacked, n.stackId, n.path.slice(0, n.path.lastIndexOf(SEP))));
   s.append(btns);
   if (m.k !== 'b') {
-    s.append(el('h4', '', '레지스터'), table(['', '>이 모듈', '>하위 포함'], [['FF 비트', full(m.ff), full(m.tff)], ['메모리 배열 비트', full(m.mem), full(m.tmem)], ['래치 비트', full(m.lat), full(m.tlat)]]));
+    s.append(el('h4', '', 'Registers'), table(['', '>This module', '>Incl. children'], [['FF bits', full(m.ff), full(m.tff)], ['Memory array bits', full(m.mem), full(m.tmem)], ['Latch bits', full(m.lat), full(m.tlat)]]));
     if (md.regs.length) {
-      const d = el('details'); d.append(el('summary', '', `레지스터 목록 ${md.regs.length}개`), table(['이름', '>비트', '클럭', '리셋'], md.regs.slice(0, 500).map(r => [r[0] + (r[2] === 'm' ? ' (메모리)' : r[2] === 'l' ? ' (래치)' : ''), full(r[1]), r[3] ? `${r[4]} ${r[3]}` : '', { async: '비동기 ', sync: '동기 ' }[r[5]] ? { async: '비동기 ', sync: '동기 ' }[r[5]] + r[6] : '없음'])));
+      const d = el('details'); d.append(el('summary', '', `Register list (${md.regs.length})`), table(['Name', '>Bits', 'Clock', 'Reset'], md.regs.slice(0, 500).map(r => [r[0] + (r[2] === 'm' ? ' (memory)' : r[2] === 'l' ? ' (latch)' : ''), full(r[1]), r[3] ? `${r[4]} ${r[3]}` : '', { async: 'async ', sync: 'sync ' }[r[5]] ? { async: 'async ', sync: 'sync ' }[r[5]] + r[6] : 'none'])));
       s.append(d);
     }
   }
   const dm = domainMix(n);
-  if (dm.length) s.append(el('h4', '', '클럭 도메인'), table(['클럭', '>FF 비트'], dm.slice(0, 50).map(([q, v]) => [short(q), full(v)])));
+  if (dm.length) s.append(el('h4', '', 'Clock domains'), table(['Clock', '>FF bits'], dm.slice(0, 50).map(([q, v]) => [short(q), full(v)])));
   const over = new Set(n.insts?.[0].o || []);
-  if (m.p.length) s.append(el('h4', '', over.size ? `파라미터 (${over.size}개 덮어씀)` : '파라미터'), table(['이름', '값', ''], [...m.p].sort((a, b) => over.has(b[0]) - over.has(a[0])).map(q => [...q, over.has(q[0]) ? '덮어씀' : '기본값'])));
-  const dn = { i: '입력', o: '출력', b: '양방향', f: 'interface', '?': '모름' };
-  s.append(el('h4', '', `포트 ${md.ports.length}개`), table(['이름', '방향', '>폭'], md.ports.slice(0, 1000).map(p => [p.n + (p.t ? ` (${p.t})` : ''), dn[p.d], p.d === 'f' ? '' : p.w])));
+  if (m.p.length) s.append(el('h4', '', over.size ? `Parameters (${over.size} overridden)` : 'Parameters'), table(['Name', 'Value', ''], [...m.p].sort((a, b) => over.has(b[0]) - over.has(a[0])).map(q => [...q, over.has(q[0]) ? 'overridden' : 'default'])));
+  const dn = { i: 'input', o: 'output', b: 'inout', f: 'interface', '?': 'unknown' };
+  s.append(el('h4', '', `Ports (${md.ports.length})`), table(['Name', 'Direction', '>Width'], md.ports.slice(0, 1000).map(p => [p.n + (p.t ? ` (${p.t})` : ''), dn[p.d], p.d === 'f' ? '' : p.w])));
   s.hidden = false;
 }
 function showEdge(L, e) {
   const s = $('side');
-  s.replaceChildren(el('h3', '', `연결 ${e.all.length}개, ${full(e.bits)}비트`), el('div', 'dim', shown(L.path)));
-  const name = q => q.b === -1 ? D.modules[L.mod].n + ' 경계' : q.b === -2 ? '내부 로직' : L.boxes[q.b].b.name;
+  s.replaceChildren(el('h3', '', `${e.all.length} signals, ${full(e.bits)} bits`), el('div', 'dim', shown(L.path)));
+  const name = q => q.b === -1 ? D.modules[L.mod].n + ' boundary' : q.b === -2 ? 'Logic' : L.boxes[q.b].b.name;
   const list = (a, b, nets) => {
-    const t = table(['신호', '>폭', ''], nets.map(n => [L.md.nets[n][0], L.md.nets[n][1], L.cross.has(n) ? 'CDC 후보' : '']));
+    const t = table(['Signal', '>Width', ''], nets.map(n => [L.md.nets[n][0], L.md.nets[n][1], L.cross.has(n) ? 'CDC candidate' : '']));
     [...t.tBodies[0].rows].forEach((r, i) => { r.className = 'pick'; r.onclick = () => { hl = trace(L.path, [nets[i]]); draw(); t.querySelector('.on')?.classList.remove('on'); r.classList.add('on'); }; });
-    s.append(el('h4', '', `${name(a)} → ${name(b)}`), t);
+    s.append(el('h4', '', `${name(a)} to ${name(b)}`), t);
   };
   list(e.a, e.b, e.nets); if (e.back) list(e.b, e.a, e.back);
   s.hidden = false;
@@ -766,19 +789,19 @@ function syncTree() {
   const row = (name, mod, path, depth) => {
     const m = D.modules[mod], r = el('div', 'n' + (sel?.path === path ? ' sel' : ''));
     r.style.paddingLeft = depth * 14 + 4 + 'px';
-    const a = el('span', 'a', m.kids.length ? (treeOpen.has(path) ? '▾' : '▸') : '');
+    const a = el('span', 'a', m.kids.length ? (treeOpen.has(path) ? '−' : '+') : '');
     a.onclick = e => { e.stopPropagation(); treeOpen.has(path) ? treeOpen.delete(path) : treeOpen.add(path); syncTree(); };
     r.append(a, el('span', '', name), el('span', 'dim', depth ? m.n : ''));
     r.title = `${name} : ${m.n}`; r.onclick = () => go(path); t.append(r);
     if (treeOpen.has(path)) {
       m.kids.slice(0, 400).forEach(([n, id]) => row(n, id, path + SEP + n, depth + 1));
-      if (m.kids.length > 400) { const x = el('div', 'dim', `외 ${full(m.kids.length - 400)}개 (검색으로 찾기)`); x.style.paddingLeft = depth * 14 + 34 + 'px'; t.append(x); }
+      if (m.kids.length > 400) { const x = el('div', 'dim', `${full(m.kids.length - 400)} more (use search)`); x.style.paddingLeft = depth * 14 + 34 + 'px'; t.append(x); }
     }
   };
   const top = D.tops[topIdx]; row(top.n, top.m, top.n, 0);
 }
 // 경로까지 펼치고 이동
-const go = path => busy('배치 중…', async () => {
+const go = path => busy('Laying out…', async () => {
   const parts = path.split(SEP); let p = parts[0], mod = D.tops[topIdx].m, inst = null;
   for (let i = 1; i < parts.length; i++) {
     if (i > 1) S.open.add(p);
@@ -818,7 +841,7 @@ function search(q) {
     }
   }
   const r = $('results'); r.replaceChildren(); r.hidden = !q;
-  if (!found.length) r.append(el('div', 'dim', '결과 없음'));
+  if (!found.length) r.append(el('div', 'dim', 'No results'));
   found.forEach(([p, k], i) => { const d = el('div', i ? '' : 'on'); d.append(el('b', '', D.modules[k].n), document.createTextNode('  '), el('span', 'dim', shown(p))); d.onmousedown = e => { e.preventDefault(); pick(i); }; r.append(d); });
 }
 // 모듈 id가 처음 나타나는 경로
@@ -840,10 +863,10 @@ function searchSignals(q) {
     for (const [m, n, name] of list) {
       const p = pathTo(m); if (!p) continue;
       const i = found.length, d = el('div', i ? '' : 'on'); found.push([p, m, n]);
-      d.append(el('span', 'tag', '신호'), el('b', '', name), document.createTextNode('  '), el('span', 'dim', shown(p) + (D.modules[m].use > 1 ? ` 외 ${full(D.modules[m].use - 1)}곳` : '')));
+      d.append(el('span', 'tag', 'signal'), el('b', '', name), document.createTextNode('  '), el('span', 'dim', shown(p) + (D.modules[m].use > 1 ? ` +${full(D.modules[m].use - 1)} more` : '')));
       d.onmousedown = e => { e.preventDefault(); pick(i); }; r.append(d);
     }
-    if (!found.length) r.append(el('div', 'dim', '결과 없음'));
+    if (!found.length) r.append(el('div', 'dim', 'No results'));
   }, 180);
 }
 // 신호가 있는 모듈까지 이동해 펼치고, 그 신호의 경로를 강조한다.
@@ -853,12 +876,12 @@ async function goSignal(path, mod, net) {
   hl = trace(path, [net]); sel = null;
   const md = await getMod(mod), n = md.nets[net], s = $('side');
   const L = cache.get(path)?.layout, seenIn = L && L.lines.some(e => e.all.includes(net));
-  s.replaceChildren(el('h3', '', n[0]), el('div', 'dim', shown(path)), el('p', '', `${full(n[1])}비트` + (n[3] === 'c' ? ', 클럭' : n[3] === 'r' ? ', 리셋' : '')));
-  if (!seenIn) s.append(el('p', 'dim', n[3] && O.hideClk ? '클럭과 리셋 선은 옵션에서 숨겨져 있습니다.' : '이 모듈 안에서 블록 사이를 잇지 않는 신호입니다.'));
+  s.replaceChildren(el('h3', '', n[0]), el('div', 'dim', shown(path)), el('p', '', `${full(n[1])} bits` + (n[3] === 'c' ? ', clock' : n[3] === 'r' ? ', reset' : '')));
+  if (!seenIn) s.append(el('p', 'dim', n[3] && O.hideClk ? 'Clock and reset lines are hidden in Options.' : 'This signal does not connect blocks inside this module.'));
   const uses = []; for (const i of md.insts) for (let k = 0; k < i.c.length; k += 2) if (i.c[k + 1] === net) uses.push([i.n, (await getMod(i.m)).ports[i.c[k]].n]);
-  const own = md.ports.filter(p => p.net === net).map(p => ['모듈 포트', p.n]);
-  if (uses.length + own.length) s.append(el('h4', '', '연결된 곳'), table(['인스턴스', '포트'], [...own, ...uses]));
-  const reg = md.regs.find(q => q[0] === n[0]); if (reg) s.append(el('p', '', `레지스터 ${full(reg[1])}비트, ${reg[4]} ${reg[3]}`));
+  const own = md.ports.filter(p => p.net === net).map(p => ['Module port', p.n]);
+  if (uses.length + own.length) s.append(el('h4', '', 'Connected to'), table(['Instance', 'Port'], [...own, ...uses]));
+  const reg = md.regs.find(q => q[0] === n[0]); if (reg) s.append(el('p', '', `Register, ${full(reg[1])} bits, ${reg[4]} ${reg[3]}`));
   s.hidden = false; draw();
 }
 const pick = i => { if (!found[i]) return; $('results').hidden = true; $('search').blur(); const [p, m, n] = found[i]; n == null ? go(p) : goSignal(p, m, n); };
@@ -881,14 +904,14 @@ addEventListener('keydown', e => {
 /* ---------- 표 (FF 리포트, 분석 메시지) ---------- */
 let sortKey = 'tot', sortDir = -1;
 function ffReport() {
-  const cols = [['n', '모듈'], ['use', '>인스턴스'], ['ff', '>FF 비트 (자체)'], ['tot', '>FF 비트 (자체×인스턴스)'], ['tff', '>FF 비트 (하위 포함)'], ['mem', '>메모리 비트'], ['lat', '>래치 비트'], ['file', '파일']];
+  const cols = [['n', 'Module'], ['use', '>Instances'], ['ff', '>FF bits (own)'], ['tot', '>FF bits (own × inst.)'], ['tff', '>FF bits (incl. children)'], ['mem', '>Memory bits'], ['lat', '>Latch bits'], ['file', 'File']];
   const rows = D.modules.filter(m => m.k === 'm' && m.use).map(m => ({ ...m, tot: m.ff * m.use }));
   rows.sort((a, b) => (a[sortKey] > b[sortKey] ? 1 : a[sortKey] < b[sortKey] ? -1 : 0) * sortDir);
-  const t = table(cols.map(c => c[1] + (c[0] === sortKey ? (sortDir < 0 ? ' ▾' : ' ▴') : '')), rows.slice(0, 3000).map(m => cols.map(([k]) => k === 'n' ? m.n + (m.p.length ? ` #(${m.p.map(p => p.join('=')).join(', ').slice(0, 80)})` : '') : typeof m[k] === 'number' ? full(m[k]) : m[k])));
+  const t = table(cols.map(c => c[1] + (c[0] === sortKey ? (sortDir < 0 ? ' (desc)' : ' (asc)') : '')), rows.slice(0, 3000).map(m => cols.map(([k]) => k === 'n' ? m.n + (m.p.length ? ` #(${m.p.map(p => p.join('=')).join(', ').slice(0, 80)})` : '') : typeof m[k] === 'number' ? full(m[k]) : m[k])));
   [...t.tHead.rows[0].cells].forEach((c, i) => { c.onclick = () => { const k = cols[i][0]; sortDir = sortKey === k ? -sortDir : k === 'n' || k === 'file' ? 1 : -1; sortKey = k; ffReport(); }; });
   const top = D.modules[D.tops[0].m];
-  $('tblTitle').textContent = `FF 리포트: ${top.n} 전체 FF ${full(top.tff)}비트`;
-  $('tbl').replaceChildren(el('p', 'dim', 'RTL 기준 추정치라 합성 결과와 다를 수 있습니다. 메모리 배열은 FF에 넣지 않았습니다.'), t);
+  $('tblTitle').textContent = `FF report: ${top.n}, ${full(top.tff)} FF bits in total`;
+  $('tbl').replaceChildren(el('p', 'dim', 'Estimated from RTL, so synthesis results may differ. Memory arrays are not counted as FFs.'), t);
   $('bCsv').hidden = false; if (!$('dlgTable').open) $('dlgTable').showModal();
 }
 $('bFF').onclick = () => D && ffReport();
@@ -898,23 +921,23 @@ $('bCsv').onclick = async () => {
 };
 $('bClose').onclick = () => $('dlgTable').close();
 $('bIssues').onclick = () => {
-  const t = $('tbl'); t.replaceChildren(); $('tblTitle').textContent = '분석 메시지'; $('bCsv').hidden = true;
+  const t = $('tbl'); t.replaceChildren(); $('tblTitle').textContent = 'Analysis messages'; $('bCsv').hidden = true;
   const bb = D.modules.filter(m => m.k === 'b' && m.use);
-  if (D.errors) t.append(el('h4', '', `문법 오류 ${full(D.errors)}건`), el('p', 'dim', '오류가 있는 파일도 읽을 수 있는 부분은 그렸습니다. 파일마다 처음 5건만 보입니다.'), table(['파일', '>건수', '내용'], D.problems.map(([f, n, l]) => [f, full(n), l.map(q => `${q[0]}줄: ${q[1]}`).join('\n')])));
-  if (D.dups.length) t.append(el('h4', '', `중복 정의된 모듈 ${D.dups.length}개`), el('p', 'dim', '첫 번째 파일을 사용했습니다. 다른 쪽을 쓰려면 폴더 열기의 고급 옵션에서 경로를 제외하세요.'), table(['모듈', '사용한 파일', '무시한 파일'], D.dups.map(d => [d[0], d[1], d.slice(2).join(', ')])));
-  if (bb.length) t.append(el('h4', '', `정의가 없는 모듈 ${bb.length}개`), table(['모듈', '>인스턴스'], bb.sort((a, b) => b.use - a.use).map(m => [m.n, full(m.use)])));
+  if (D.errors) t.append(el('h4', '', `Syntax errors (${full(D.errors)})`), el('p', 'dim', 'Readable parts of files with errors are still drawn. Only the first 5 errors per file are listed.'), table(['File', '>Count', 'Message'], D.problems.map(([f, n, l]) => [f, full(n), l.map(q => `line ${q[0]}: ${q[1]}`).join('\n')])));
+  if (D.dups.length) t.append(el('h4', '', `Modules defined more than once (${D.dups.length})`), el('p', 'dim', 'The first file is used. To use another one, exclude the path in Open folder, Advanced options.'), table(['Module', 'File used', 'Files ignored'], D.dups.map(d => [d[0], d[1], d.slice(2).join(', ')])));
+  if (bb.length) t.append(el('h4', '', `Undefined modules (${bb.length})`), table(['Module', '>Instances'], bb.sort((a, b) => b.use - a.use).map(m => [m.n, full(m.use)])));
   $('dlgTable').showModal();
 };
 
 function cdcReport() {
   const t = $('tbl'); $('bCsv').hidden = true;
-  $('tblTitle').textContent = `CDC 후보 신호`;
+  $('tblTitle').textContent = `CDC candidate signals`;
   // 같은 신호를 같은 클럭이 받으면 한 줄로 모으고 보내는 클럭을 나열한다.
   const by = new Map(); for (const q of D.cdc) { const k = [q[0], q[1], q[5]].join('\f'); by.has(k) ? by.get(k)[4].push(q[4]) : by.set(k, [q[0], q[1], q[2], q[3], [q[4]], q[5], q[6]]); }
-  const rows = [...by.values()].sort((x, y) => x[6] - y[6]), tb = table(['신호', '>폭', '보내는 클럭', '받는 클럭', '동기화기', '모듈 경로'], rows.map(q => [q[2], full(q[3]), q[4].slice(0, 4).map(short).join('\n') + (q[4].length > 4 ? `\n외 ${q[4].length - 4}개` : ''), short(q[5]), q[6] ? '있음(이름 추정)' : '', shown(q[0])]));
+  const rows = [...by.values()].sort((x, y) => x[6] - y[6]), tb = table(['Signal', '>Width', 'From clock', 'To clock', 'Synchronizer', 'Module path'], rows.map(q => [q[2], full(q[3]), q[4].slice(0, 4).map(short).join('\n') + (q[4].length > 4 ? `\n+${q[4].length - 4} more` : ''), short(q[5]), q[6] ? 'yes (by name)' : '', shown(q[0])]));
   [...tb.tBodies[0].rows].forEach((r, i) => { r.className = 'pick'; r.onclick = () => { $('dlgTable').close(); const p = rows[i][0]; goSignal(p, modAt(p), rows[i][1]); }; });
-  $('tblTitle').textContent = `CDC 후보 신호 ${full(rows.length)}개, 동기화기가 안 보이는 것 ${full(rows.filter(q => !q[6]).length)}개`;
-  t.replaceChildren(el('p', 'dim', '클럭 이름과 연결만으로 찾은 후보입니다. 서로 동기인 클럭도 포함될 수 있고, 정의가 없는 모듈을 지나는 경로는 빠집니다. 같은 구조가 반복되면 한 곳만 보입니다.' + (D.cdcTotal > rows.length ? ` 전체 조합 ${full(D.cdcTotal)}개 가운데 ${full(D.cdc.length)}개까지만 모았습니다.` : '')), tb);
+  $('tblTitle').textContent = `${full(rows.length)} CDC candidate signals, ${full(rows.filter(q => !q[6]).length)} without a visible synchronizer`;
+  t.replaceChildren(el('p', 'dim', 'Candidates are found from clock names and connections only. Clocks that are synchronous to each other may be included, and paths through undefined modules are missed. Repeated structures are listed once.' + (D.cdcTotal > D.cdc.length ? ` Collected ${full(D.cdc.length)} of ${full(D.cdcTotal)} combinations.` : '')), tb);
   $('dlgTable').showModal();
 }
 const modAt = p => p.split(SEP).slice(1).reduce((m, n) => D.modules[m].kids.find(k => k[0] === n)[1], D.tops[0].m);
@@ -942,13 +965,13 @@ class SvgCtx {
   }
 }
 function toSvg() {
-  const keep = [ctx, V, VW, VH, hits, exporting], M = 20, k = 1.25, W = Math.ceil(root.w * k + M * 2), H = Math.ceil(root.h * k + M * 2);
+  const keep = [ctx, V, VW, VH, hits, exporting, sel], M = 20, k = 1.25, W = Math.ceil(root.w * k + M * 2), H = Math.ceil(root.h * k + M * 2);
   try {
-    ctx = new SvgCtx(); V = { x: M, y: M, k }; VW = W; VH = H; hits = []; exporting = true;
+    ctx = new SvgCtx(); V = { x: M, y: M, k }; VW = W; VH = H; hits = []; exporting = true; sel = null;   // 선택 표시는 그림에 넣지 않는다
     ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
     container(root, V.x, V.y, 0, { path: root.path, name: root.path, mod: root.mod });
     return { W, H, svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${FONT.replace(/"/g, '')}">${ctx.out.join('\n')}</svg>` };
-  } finally { [ctx, V, VW, VH, hits, exporting] = keep; }
+  } finally { [ctx, V, VW, VH, hits, exporting, sel] = keep; }
 }
 const download = (blob, name) => { const a = el('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
 $('bSvg').onclick = () => { if (root) download(new Blob([toSvg().svg], { type: 'image/svg+xml' }), D.tops[topIdx].n + '.svg'); $('exp').open = false; };
@@ -967,17 +990,17 @@ $('bPdf').onclick = () => {
 let views = [];
 const viewKey = () => 'views:' + D.root;
 const snap = name => ({ name, top: D.tops[topIdx].n, open: [...S.open], groups: [...S.groups], unstacked: [...S.unstacked], V: { ...V }, w: VW, h: VH, opt: { simple: O.simple, hideClk: O.hideClk, stack: O.stack, group: O.group, hideNc: O.hideNc, logic: O.logic, color: O.color } });
-const applyView = v => busy('뷰 여는 중…', async () => {
-  const t = D.tops.findIndex(x => x.n === v.top); if (t < 0) throw new Error(`top 모듈 ${v.top}이 지금 설계에 없습니다`);
+const applyView = v => busy('Opening view…', async () => {
+  const t = D.tops.findIndex(x => x.n === v.top); if (t < 0) throw new Error(`Top module ${v.top} is not in the current design`);
   topIdx = t; $('topSel').value = t; resetState(); S.open = new Set(v.open); S.groups = new Set(v.groups); S.unstacked = new Set(v.unstacked);
   Object.assign(O, v.opt); syncOptions(); saveOptions(); await relayout(); syncTree();
   anim++; V = { k: v.V.k, x: v.V.x + (VW - v.w) / 2, y: v.V.y + (VH - v.h) / 2 }; draw();
 });
 function drawViews() {
   const b = $('viewList'); b.replaceChildren();
-  if (!views.length) b.append(el('div', 'dim', '저장한 뷰가 없습니다'));
+  if (!views.length) b.append(el('div', 'dim', 'No saved views'));
   views.forEach((v, i) => {
-    const r = el('div', 'row'), o = el('button', 'grow', v.name), x = el('button', '', '삭제');
+    const r = el('div', 'row'), o = el('button', 'grow', v.name), x = el('button', '', 'Delete');
     o.onclick = () => { $('views').open = false; applyView(v); };
     x.onclick = async () => { views.splice(i, 1); drawViews(); await store(viewKey(), views); };
     r.append(o, x); b.append(r);
@@ -985,7 +1008,7 @@ function drawViews() {
 }
 $('viewForm').onsubmit = async e => {
   e.preventDefault(); if (!root) return;
-  const name = $('viewName').value.trim() || '뷰 ' + (views.length + 1);
+  const name = $('viewName').value.trim() || 'View ' + (views.length + 1);
   views = views.filter(v => v.name !== name); views.push(snap(name)); $('viewName').value = ''; drawViews();
   try { await store(viewKey(), views); } catch (x) { views.pop(); drawViews(); busy('', async () => { throw x; }); }
 };
@@ -998,7 +1021,7 @@ async function poll() {
     try {
       const c = await api('/api/changed'); wait = Math.max(wait, c.ms * 20);   // 느린 디스크에서는 덜 자주 확인한다
       if (c.changed && lastOpen) {
-        const d = await busy('바뀐 파일을 다시 분석하는 중…', () => api('/api/open', { method: 'POST', body: lastOpen }));
+        const d = await busy('Analyzing changed files…', () => api('/api/open', { method: 'POST', body: lastOpen }));
         if (d) await refresh(d); else wait = 15000;
       }
     } catch { wait = 10000; }
@@ -1020,10 +1043,10 @@ async function browse(p) {
     const r = await api('/api/browse?path=' + encodeURIComponent(p)); curDir = r.path; $('path').value = r.path; $('openErr').textContent = '';
     const d = $('dirs'); d.replaceChildren();
     const add = (t, to) => { const x = el('div', '', t); x.onclick = () => browse(to); d.append(x); };
-    if (r.parent != null) add('⬑ 상위 폴더', r.parent);
+    if (r.parent != null) add('.. (parent folder)', r.parent);
     const base = r.path === '/' ? '' : r.path.replace(/\/$/, '') + '/';
-    r.dirs.forEach(n => add('📁 ' + n, r.path === '/' && /^[A-Z]:\/$/.test(n) ? n : (base || (/^[A-Z]:/.test(n) ? '' : '/')) + n));
-    if (r.rtl) d.append(el('div', 'dim', `이 폴더에 Verilog 파일 ${r.rtl}개`));
+    r.dirs.forEach(n => add(n + '/', r.path === '/' && /^[A-Z]:\/$/.test(n) ? n : (base || (/^[A-Z]:/.test(n) ? '' : '/')) + n));
+    if (r.rtl) d.append(el('div', 'dim', `${r.rtl} Verilog files in this folder`));
     d.scrollTop = 0;
   } catch (e) { $('openErr').textContent = e.message; }
 }
@@ -1039,22 +1062,22 @@ $('bGo').onclick = () => browse($('path').value);
 $('path').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); browse($('path').value); } };
 $('openForm').onsubmit = e => e.preventDefault();
 $('bAnalyze').onclick = async () => {
-  const b = $('bAnalyze'); b.disabled = true; b.textContent = '분석 중…'; $('openErr').textContent = '';
+  const b = $('bAnalyze'); b.disabled = true; b.textContent = 'Analyzing…'; $('openErr').textContent = '';
   try {
     const q = new URLSearchParams({ root: $('path').value, excludes: $('oEx').value, defines: $('oDef').value, incs: $('oInc').value, filelists: $('oF').value, top: $('oTop').value.trim(), single: $('oSingle').checked ? '1' : '0' });
     const d = await api('/api/open', { method: 'POST', body: q.toString() }); lastOpen = q.toString(); $('dlgOpen').close(); await load(d);
   } catch (e) { $('openErr').textContent = e.message; }
-  b.disabled = false; b.textContent = '이 폴더 분석';
+  b.disabled = false; b.textContent = 'Analyze this folder';
 };
 
 let badFiles = new Set();
 function setDesign(d) {
   D = d; mods = new Map(); modNow.clear(); badFiles = new Set(d.problems.map(p => p[0]));
   const s = $('topSel'); s.replaceChildren(); s.hidden = false;
-  d.tops.forEach((t, i) => { const o = el('option', '', `${t.n} (하위 ${full(d.modules[t.m].ti)})`); o.value = i; s.append(o); });
+  d.tops.forEach((t, i) => { const o = el('option', '', `${t.n} (${full(d.modules[t.m].ti)} inst.)`); o.value = i; s.append(o); });
   const bb = d.modules.filter(m => m.k === 'b' && m.use).length, n = d.errors + d.dups.length + bb;
-  $('bIssues').hidden = !n; $('bIssues').textContent = `메시지 ${full(n)}`;
-  $('bCdc').hidden = !d.cdcTotal; $('bCdc').textContent = 'CDC 후보';
+  $('bIssues').hidden = !n; $('bIssues').textContent = `Messages ${full(n)}`;
+  $('bCdc').hidden = !d.cdcTotal; $('bCdc').textContent = 'CDC';
   document.title = d.tops[0].n + ' - ' + appName;
 }
 async function load(d) {
@@ -1067,18 +1090,18 @@ async function rankDomains() {
   md.doms.forEach(([, , b], i) => { const n = domName(top.n, md, i); t.set(n, (t.get(n) || 0) + b); });
   domains = [...t].filter(x => x[1]).sort((a, b) => b[1] - a[1]);
 }
-const start = () => busy('배치 중…', async () => { const t = D.tops[topIdx].n; S.open.add(t); treeOpen.add(t); await relayout(); syncTree(); fit(); });
+const start = () => busy('Laying out…', async () => { const t = D.tops[topIdx].n; S.open.add(t); treeOpen.add(t); await relayout(); syncTree(); fit(); });
 $('topSel').onchange = e => { topIdx = +e.target.value; root = null; $('side').hidden = true; resetState(); start(); };
 $('bFit').onclick = fit;
 $('bFold').onclick = () => { if (!D) return; resetState(); start(); };
-$('bMore').onclick = () => root && busy('배치 중…', async () => {
+$('bMore').onclick = () => root && busy('Laying out…', async () => {
   const add = [], walk = L => L.boxes.forEach(b => b.inner ? walk(b.inner) : !b.b.stack && D.modules[b.b.mod].kids.length && add.push(b.b.path)); walk(root);
-  if (add.length > 150) throw new Error(`블록 ${add.length}개를 한 번에 펼치면 너무 큽니다. 필요한 블록의 + 를 눌러 주세요`);
+  if (add.length > 150) throw new Error(`Expanding ${add.length} blocks at once is too large. Use + on the blocks you need`);
   add.forEach(p => S.open.add(p)); await relayout(); fit();
 });
 const syncOptions = () => { document.querySelectorAll('[data-o]').forEach(c => { c.checked = O[c.dataset.o]; }); $('color').value = O.color; theme(); };
 document.querySelectorAll('[data-o]').forEach(c => {
-  c.onchange = () => { const k = c.dataset.o; O[k] = c.checked; saveOptions(); theme(); if (root && k !== 'dark' && k !== 'auto') busy('배치 중…', async () => { await relayout(); fit(); }); };
+  c.onchange = () => { const k = c.dataset.o; O[k] = c.checked; saveOptions(); theme(); if (root && k !== 'dark' && k !== 'auto') busy('Laying out…', async () => { await relayout(); fit(); }); };
 });
 $('color').onchange = e => { O.color = e.target.value; saveOptions(); legend(); draw(); };
 document.addEventListener('pointerdown', e => { for (const id of ['opts', 'views', 'exp']) if (!$(id).contains(e.target)) $(id).open = false; });
@@ -1093,6 +1116,6 @@ theme();
     if (s.design) {
       const o = s.options; lastOpen = new URLSearchParams({ root: o.root, excludes: split(o.excludes), defines: split(o.defines), incs: split(o.incs), filelists: split(o.filelists), top: o.top, single: o.single ? '1' : '0' }).toString(); curDir = s.options.root; openDialogFill(s.options); await load(s.design); }
     else { openDialog(s.options); if (s.error) $('openErr').textContent = s.error; }
-  } catch (e) { $('busy').textContent = '오류: ' + e.message + ' (실행 창에 표시된 주소로 다시 열어 주세요)'; $('busy').hidden = false; }
+  } catch (e) { $('busy').textContent = 'Error: ' + e.message + ' (reopen the address shown in the program window)'; $('busy').hidden = false; }
 })();
 function openDialogFill(o) { $('oEx').value = split(o.excludes); $('oDef').value = split(o.defines); $('oInc').value = split(o.incs); $('oF').value = split(o.filelists); $('oTop').value = o.top || ''; $('oSingle').checked = o.single; }

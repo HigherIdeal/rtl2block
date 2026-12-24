@@ -111,7 +111,7 @@ static Response browse(std::string path) {
 #endif
     if (path.empty()) path = home ? home : ".";
     fs::path p = fs::weakly_canonical(fs::path(path), ec);
-    if (!fs::is_directory(p, ec)) return error(404, "폴더가 아닙니다: " + path);
+    if (!fs::is_directory(p, ec)) return error(404, "Not a folder: " + path);
     std::vector<std::string> dirs;
     int rtl = 0;
     for (auto it = fs::directory_iterator(p, fs::directory_options::skip_permission_denied, ec);
@@ -148,7 +148,7 @@ static std::string optionsJson(const AnalyzeOptions& o) {
 // 옵션과 저장한 뷰를 사용자 설정 폴더에 보관한다. 포트가 매번 바뀌어 브라우저 저장소는 쓸 수 없다.
 static Response store(const Request& r) {
     auto it = r.query.find("key");
-    if (it == r.query.end()) return error(400, "key가 없습니다");
+    if (it == r.query.end()) return error(400, "Missing key");
     uint64_t h = 14695981039346656037ull;  // 실행 환경이 달라도 같은 파일 이름이 나오도록 FNV-1a를 쓴다
     for (unsigned char c : it->second) h = (h ^ c) * 1099511628211ull;
 #ifdef _WIN32
@@ -170,7 +170,7 @@ static Response store(const Request& r) {
         f << r.body;
         f.close();
         if (f) fs::rename(tmp, dir / name, ec);
-        if (!f || ec) return error(500, "설정을 저장하지 못했습니다: " + u8(dir));
+        if (!f || ec) return error(500, "Could not save settings: " + u8(dir));
         return {200, "application/json; charset=utf-8", "{}"};
     }
     std::ifstream f(dir / name, std::ios::binary);
@@ -217,7 +217,7 @@ static Response api(const Request& r) {
         std::lock_guard g(lock);
         auto it = r.query.find("id");
         size_t id = it == r.query.end() ? size_t(-1) : size_t(strtoull(it->second.c_str(), nullptr, 10));
-        if (id >= design.modules.size()) return error(404, "모듈이 없습니다");
+        if (id >= design.modules.size()) return error(404, "No such module");
         return {200, "application/json; charset=utf-8", design.modules[id]};
     }
     if (r.path == "/api/signals") {  // 신호 이름 검색: [[모듈 id, net 번호, 이름], ...]
@@ -334,7 +334,7 @@ int main(int argc, char** argv) {
         if (hh == r.headers.end() || hh->second != host) return error(403, "forbidden");
         if (r.path.rfind("/api/", 0) == 0) {
             auto t = r.headers.find("x-token");
-            if (t == r.headers.end() || t->second != token) return error(403, "주소의 토큰이 맞지 않습니다");
+            if (t == r.headers.end() || t->second != token) return error(403, "The token in the address is not valid");
             return api(r);
         }
         for (int i = 0; i < assetCount; i++)

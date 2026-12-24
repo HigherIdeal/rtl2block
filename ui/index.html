@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
@@ -9,28 +9,28 @@
 <body>
 <header>
   <b class="logo"></b>
-  <button id="bOpen">폴더 열기</button>
-  <select id="topSel" title="top 모듈" hidden></select>
-  <div class="searchBox"><input id="search" placeholder="모듈, 인스턴스, 신호 검색 ( / )" autocomplete="off"><div id="results" hidden></div></div>
+  <button id="bOpen">Open folder</button>
+  <select id="topSel" title="Top module" hidden></select>
+  <div class="searchBox"><input id="search" placeholder="Search ( / )" title="Search modules, instances and signals" autocomplete="off"><div id="results" hidden></div></div>
   <span class="grow"></span>
-  <button id="bMore" title="보이는 블록을 한 단계 더 펼치기">펼치기</button>
-  <button id="bFold">접기</button>
-  <button id="bFit" title="단축키 F">전체 보기</button>
-  <button id="bFF">FF 리포트</button>
+  <button id="bMore" title="Expand all visible blocks by one level">Expand</button>
+  <button id="bFold">Collapse</button>
+  <button id="bFit" title="Shortcut: F">Fit</button>
+  <button id="bFF">FF report</button>
   <button id="bIssues" hidden></button>
-  <select id="color" title="블록 색"><option value="none">색: 기본</option><option value="ff">색: FF 히트맵</option><option value="clk">색: 클럭 도메인</option></select>
+  <select id="color" title="Block color"><option value="none">Color: none</option><option value="ff">Color: FF heatmap</option><option value="clk">Color: clock domain</option></select>
   <button id="bCdc" hidden></button>
-  <details id="views" class="pop"><summary>뷰</summary><div class="menu"><form id="viewForm" class="row"><input id="viewName" placeholder="뷰 이름"><button>지금 화면 저장</button></form><div id="viewList"></div></div></details>
-  <details id="exp" class="pop"><summary>내보내기</summary><div class="menu"><button id="bSvg">SVG 저장</button><button id="bPdf">PDF 저장 (인쇄 창에서 PDF 선택)</button></div></details>
-  <details id="opts" class="pop"><summary>옵션</summary><div class="menu">
-    <label><input type="checkbox" data-o="simple"> 간단히 보기 (포트 숨김, 연결선 합침)</label>
-    <label><input type="checkbox" data-o="hideClk"> clock, reset 숨기기</label>
-    <label><input type="checkbox" data-o="stack"> 반복 인스턴스 묶기</label>
-    <label><input type="checkbox" data-o="group"> 포트를 이름 앞부분으로 묶기</label>
-    <label><input type="checkbox" data-o="hideNc"> 미연결 포트 숨기기</label>
-    <label><input type="checkbox" data-o="logic"> 내부 로직 블록 표시</label>
-    <label><input type="checkbox" data-o="auto"> 파일이 바뀌면 자동 갱신</label>
-    <label><input type="checkbox" data-o="dark"> 어두운 화면</label>
+  <details id="views" class="pop"><summary>Views</summary><div class="menu"><form id="viewForm" class="row"><input id="viewName" placeholder="View name"><button>Save this view</button></form><div id="viewList"></div></div></details>
+  <details id="exp" class="pop"><summary>Export</summary><div class="menu"><button id="bSvg">Save SVG</button><button id="bPdf">Save PDF (choose PDF in the print dialog)</button></div></details>
+  <details id="opts" class="pop"><summary>Options</summary><div class="menu">
+    <label><input type="checkbox" data-o="simple"> Simple view (hide ports, merge lines)</label>
+    <label><input type="checkbox" data-o="hideClk"> Hide clocks and resets</label>
+    <label><input type="checkbox" data-o="stack"> Stack repeated instances</label>
+    <label><input type="checkbox" data-o="group"> Group ports by name prefix</label>
+    <label><input type="checkbox" data-o="hideNc"> Hide unconnected ports</label>
+    <label><input type="checkbox" data-o="logic"> Show logic block</label>
+    <label><input type="checkbox" data-o="auto"> Refresh when files change</label>
+    <label><input type="checkbox" data-o="dark"> Dark mode</label>
   </div></details>
 </header>
 <main>
@@ -40,24 +40,24 @@
 </main>
 <dialog id="dlgOpen">
   <form method="dialog" id="openForm">
-    <h2>RTL 폴더 열기</h2>
-    <div class="row"><input id="path" spellcheck="false" placeholder="폴더 경로"><button type="button" id="bGo">이동</button></div>
+    <h2>Open RTL folder</h2>
+    <div class="row"><input id="path" spellcheck="false" placeholder="Folder path"><button type="button" id="bGo">Go</button></div>
     <div id="dirs"></div>
-    <details><summary>고급 옵션</summary>
+    <details><summary>Advanced options</summary>
       <div class="grid">
-        <label>제외할 경로 문자열 (한 줄에 하나)<textarea id="oEx" placeholder="/tb/&#10;rams/synth"></textarea></label>
-        <label>define (한 줄에 하나)<textarea id="oDef" placeholder="SYNTHESIS&#10;WIDTH=32"></textarea></label>
-        <label>include 경로 추가<textarea id="oInc"></textarea></label>
-        <label>filelist (.f) 경로<textarea id="oF"></textarea></label>
-        <label>top 모듈 (비우면 자동)<input id="oTop"></label>
-        <label class="chk"><input type="checkbox" id="oSingle"> 모든 파일을 한 컴파일 단위로</label>
+        <label>Exclude paths containing (one per line)<textarea id="oEx" placeholder="/tb/&#10;rams/synth"></textarea></label>
+        <label>Defines (one per line)<textarea id="oDef" placeholder="SYNTHESIS&#10;WIDTH=32"></textarea></label>
+        <label>Include paths<textarea id="oInc"></textarea></label>
+        <label>Filelist (.f) paths<textarea id="oF"></textarea></label>
+        <label>Top module (blank for automatic)<input id="oTop"></label>
+        <label class="chk"><input type="checkbox" id="oSingle"> Compile all files as one unit</label>
       </div>
     </details>
     <p id="openErr" class="err"></p>
-    <div class="row end"><button type="button" id="bCancel">취소</button><button type="button" id="bAnalyze" class="pri">이 폴더 분석</button></div>
+    <div class="row end"><button type="button" id="bCancel">Cancel</button><button type="button" id="bAnalyze" class="pri">Analyze this folder</button></div>
   </form>
 </dialog>
-<dialog id="dlgTable"><div class="row"><h2 id="tblTitle"></h2><span class="grow"></span><button id="bCsv">CSV 저장</button><button id="bClose">닫기</button></div><div id="tbl"></div></dialog>
+<dialog id="dlgTable"><div class="row"><h2 id="tblTitle"></h2><span class="grow"></span><button id="bCsv">Save CSV</button><button id="bClose">Close</button></div><div id="tbl"></div></dialog>
 <script src="/elk-api.js"></script>
 <script src="/app.js"></script>
 </body>

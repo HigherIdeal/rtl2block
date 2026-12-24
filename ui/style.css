@@ -1,10 +1,10 @@
 :root{--bg:#fff;--panel:#fff;--line:#c4c4c4;--text:#000;--dim:#555;--acc:#1f4fd8;--hover:#efefef}
 :root.dark{--bg:#101010;--panel:#181818;--line:#444;--text:#f2f2f2;--dim:#b0b0b0;--acc:#7da6ff;--hover:#2a2a2a;color-scheme:dark}
 *{box-sizing:border-box}[hidden]{display:none!important}
-body{margin:0;height:100vh;display:flex;flex-direction:column;font:14px/1.4 "Times New Roman","Liberation Serif","Nimbus Roman","Malgun Gothic","Noto Sans CJK KR",serif;color:var(--text);background:var(--bg)}
+body{margin:0;height:100vh;display:flex;flex-direction:column;font:14px/1.4 "Times New Roman","Liberation Serif","Nimbus Roman",Batang,"Noto Serif CJK KR",serif;color:var(--text);background:var(--bg)}
 header{display:flex;gap:6px;align-items:center;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);z-index:5}
 .logo{font-size:15px;margin-right:6px}.grow{flex:1}
-button,select,input,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:2px;padding:4px 10px}
+button,select,option,input,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:2px;padding:4px 10px}
 button{cursor:pointer;white-space:nowrap}button:hover{background:var(--hover)}
 button.pri{background:var(--acc);border-color:var(--acc);color:#fff}:root.dark button.pri{color:#0d1420}
 :focus-visible{outline:2px solid var(--acc);outline-offset:1px}

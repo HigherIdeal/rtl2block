@@ -1289,7 +1289,7 @@ Design analyze(const AnalyzeOptions& opt) {
     std::error_code ec;
     fs::path root = fs::weakly_canonical(fs::path(opt.root), ec);
     if (ec || !fs::is_directory(root, ec)) {
-        d.error = "폴더를 찾을 수 없습니다: " + opt.root;
+        d.error = "Folder not found: " + opt.root;
         return d;
     }
 
@@ -1302,7 +1302,7 @@ Design analyze(const AnalyzeOptions& opt) {
     std::sort(files.begin(), files.end());
     if (!opt.filelists.empty()) files.clear();  // filelist를 주면 그 목록만 읽는다
     if (files.empty() && opt.filelists.empty()) {
-        d.error = "이 폴더 아래에 .v 또는 .sv 파일이 없습니다: " + u8(root);
+        d.error = "No .v or .sv files under this folder: " + u8(root);
         return d;
     }
 
@@ -1321,7 +1321,7 @@ Design analyze(const AnalyzeOptions& opt) {
     std::vector<const char*> argv;
     for (auto& a : args) argv.push_back(a.c_str());
     if (!drv.parseCommandLine(int(argv.size()), argv.data()) || !drv.processOptions()) {
-        d.error = "옵션 또는 filelist를 처리하지 못했습니다. 실행한 창의 메시지를 확인하세요.";
+        d.error = "Could not process the options or filelist. See the messages in the program window.";
         return d;
     }
     (void)drv.parseAllSources();  // 문법 오류는 아래에서 목록으로 보고한다
@@ -1376,8 +1376,8 @@ Design analyze(const AnalyzeOptions& opt) {
     for (auto t : comp->getRoot().topInstances)
         if (t->isModule()) tops.push_back({std::string(t->name), an.moduleFor(*t)});
     if (tops.empty()) {
-        d.error = opt.top.empty() ? "top 모듈을 찾지 못했습니다. 파일에 module 정의가 있는지 확인하세요."
-                                  : "지정한 top 모듈을 찾지 못했습니다: " + opt.top;
+        d.error = opt.top.empty() ? "No top module found. Check that the files contain module definitions."
+                                  : "Top module not found: " + opt.top;
         return d;
     }
     std::stable_sort(tops.begin(), tops.end(), [&](auto& a, auto& b) {
