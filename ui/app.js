@@ -98,7 +98,7 @@ function visiblePorts(path, md) {
   }
   return out;
 }
-const portText = p => p.bundle && brief() ? '' : p.bundle ? `${p.label} (${p.m.length})` : p.label + (p.closed ? ` (${p.m.length})` : p.w > 1 ? ` [${p.w - 1}:0]` : '');
+const portText = p => p.pin ? p.label : p.bundle ? `${p.label} (${p.m.length})` : p.label + (p.closed ? ` (${p.m.length})` : p.w > 1 ? ` [${p.w - 1}:0]` : '');
 
 /* ---------- 반복 인스턴스 묶기 ---------- */
 function makeBlocks(path, md) {
@@ -178,7 +178,11 @@ function afterLayout() {
   legend();
 }
 function legend() {
-  const g = $('legend'); g.hidden = O.color === 'none' || !D; g.replaceChildren(); if (g.hidden) return;
+  const g = $('legend'); g.hidden = O.color === 'none' && !brief() || !D; g.replaceChildren(); if (g.hidden) return;
+  if (O.color !== 'none') colorKey(g);
+  if (brief()) for (const [a, t] of [['→', 'Data one way'], ['↔', 'Data both ways']]) { const r = el('div', 'key'); r.append(el('b', 'dirs', a), el('span', '', t)); g.append(r); }
+}
+function colorKey(g) {
   if (O.color === 'ff') {
     const bar = el('div', 'ramp'); (O.dark ? RAMPD : RAMP).forEach(c => { const i = el('i'); i.style.background = c; bar.append(i); });
     const ax = el('div', 'ends'); ax.append(el('span', '', '0'), el('span', '', full(heatMax)));
@@ -217,13 +221,14 @@ const sigOf = path => baseSig(path) + '\v' + (S.pos.get(path)?.v || 0);
 /* ---------- 버스 프로토콜 알아보기 ---------- */
 // 포트 이름과 구조체 이름만 본다. 요청을 보내는 쪽(마스터)을 알면 선의 방향도 그쪽으로 잡는다.
 const HAND = /p?valid|p?vld/, BACK = /p?ready|p?rdy/;
+const bare1 = n => n.toLowerCase().replace(/_(i|o|in|out)$/, '');
 function protocol(pins) {   // pins: 한쪽 끝의 [포트 이름, 이 끝이 구동하는가, 구조체 이름]
-  const N = pins.map(([n, drv, t]) => [n.toLowerCase().replace(/_(i|o|in|out)$/, ''), drv, t || '']);
+  const N = pins.map(([n, drv, t]) => [bare1(n), drv, t || '']);
   const pick = re => N.map(([n, drv]) => { const m = n.match(re); return m && [m, drv]; }).filter(Boolean);
   // 앞말이 다르면 서로 다른 버스다.
   const made = (name, all, lead, back = []) => {
     const set = l => new Set(l.map(([m]) => m.input.slice(0, m.index) + '|' + (m[1] || ''))).size, v = lead.length ? [lead, 1] : [back, 0];
-    return { name, count: Math.max(1, set(v[0])), out: v[0].length ? v[0].some(([, d]) => d) === !!v[1] : null, bits: all.length };
+    return { name, count: Math.max(1, set(v[0])), out: v[0].length ? v[0].some(([, d]) => d) === !!v[1] : null, names: all.map(([m]) => m.input) };
   };
   const ax = pick(/(^|_|axi|axil)(aw|ar|w|r|b)_?(valid|ready|addr|data|len|burst|size|strb|last|resp|id|prot|cache|qos|lock|region|user)$/), addr = ax.filter(([m]) => m[2][0] === 'a');
   if (addr.length && ax.length > addr.length && ax.some(([m]) => /valid|ready/.test(m[3]))) {
@@ -237,13 +242,50 @@ function protocol(pins) {   // pins: 한쪽 끝의 [포트 이름, 이 끝이 �
   const st = pick(/(^|_|axis)t(valid|ready|data|last|keep|strb|user|id|dest)$/), hasT = x => st.filter(([m]) => m[2] === x);
   if (hasT('valid').length && (hasT('ready').length || hasT('data').length)) return made('AXI-Stream', st, hasT('valid'));
   const tl = N.filter(q => /(^|_)tl(_\w+)?_(h2d|d2h)(_t)?$/.test(q[2]));
-  if (tl.length) { const q = tl.filter(x => x[2].includes('h2d')), l = q.length ? q : tl; return { name: 'TL-UL', count: l.length, out: l[0][1] === (q.length > 0), bits: tl.length }; }
+  if (tl.length) { const q = tl.filter(x => x[2].includes('h2d')), l = q.length ? q : tl; return { name: 'TL-UL', count: l.length, out: l[0][1] === (q.length > 0), names: tl.map(q => q[0]) }; }
   const wb = pick(/(^|_|wb)(cyc|stb|ack)(_?[iom])*$/), hasW = x => wb.filter(([m]) => m[2] === x);
   if (hasW('cyc').length && hasW('stb').length) return made('Wishbone', wb, hasW('cyc'));
   // 이름이 짝을 이루는 valid/ready
   const back = new Set(N.filter(([n]) => BACK.test(n)).map(([n]) => n.replace(BACK, '#'))), v = N.filter(([n]) => HAND.test(n) && back.has(n.replace(HAND, '#')));
   if (v.length) { const o = v.filter(q => q[1]).length; return { name: 'valid/ready', count: v.length, out: o * 2 === v.length ? null : o * 2 > v.length, soft: true }; }
   return null;
+}
+const typeOf = p => p.t?.split('.')[0];
+
+// 큰 흐름 화면의 외부 입출력. 같은 블록으로 가는 포트를 버스별, 방향별로 묶어 이름을 붙인다.
+function pinPorts(md, blocks, top) {
+  const at = new Map(), groups = new Map(), out = [], P = md.ports, w = m => m.reduce((s, i) => s + P[i].w, 0);
+  blocks.forEach((b, bi) => { for (const inst of b.insts) for (let k = 1; k < inst.c.length; k += 2) { const n = inst.c[k]; at.has(n) ? at.get(n).add(bi) : at.set(n, new Set([bi])); } });
+  const clocks = [];
+  P.forEach((p, i) => {
+    if (O.hideClk && roleOf(p)) { if (top) clocks.push(i); return; }
+    const to = p.net != null && at.get(p.net), k = to ? [...to].sort((a, b) => a - b).join() : '';
+    groups.has(k) ? groups.get(k).push(i) : groups.set(k, [i]);
+  });
+  const pin = (m, side, label, more) => ({ key: 'n' + m[0] + side, m, side, bundle: true, pin: true, label, w: w(m), role: '', ...more });
+  const name = m => {
+    if (m.length === 1) return P[m[0]].n + (P[m[0]].w > 1 ? `[${P[m[0]].w - 1}:0]` : '');
+    const pre = commonPrefix(m.map(i => P[i].n)).replace(/_+$/, '');
+    return m.length === 2 && P[m[0]].n.length + P[m[1]].n.length < 24 ? m.map(i => P[i].n).join(', ') : pre.length > 1 ? `${pre}* (${m.length})` : `${P[m[0]].n} +${m.length - 1}`;
+  };
+  for (let [k, m] of groups) {
+    const n = k ? k.split(',').length : 0, wide = n > 3 ? { far: n } : {};
+    for (let guard = 0; guard < 6; guard++) {
+      const q = protocol(m.map(i => [P[i].n, P[i].d === 'i', typeOf(P[i])])); if (!q || q.soft) break;
+      const names = new Set(q.names), mine = m.filter(i => names.has(bare1(P[i].n))), pre = commonPrefix(mine.map(i => P[i].n)).replace(q.name === 'TL-UL' ? /_?tl(_[a-z]*)?$/ : /_?(a|aw|ar|p|h|t)?$/, '');
+      if (!mine.length) break;
+      out.push(pin(mine, q.out === false ? 'E' : 'W', pre.length > 1 && q.count === 1 ? `${pre} (${q.name})` : protoName(q), { bus: 1, ...wide })); m = m.filter(i => !mine.includes(i));
+    }
+    for (const side of ['W', 'E']) { const g = m.filter(i => sideOf(P[i].d) === side); if (g.length) out.push(pin(g, side, name(g), wide)); }
+  }
+  const res = [];
+  for (const side of ['W', 'E']) {   // 많으면 버스와 폭이 넓은 것부터 남기고 나머지는 한데 묶는다
+    const g = out.filter(p => p.side === side).sort((a, b) => (b.bus || 0) - (a.bus || 0) || (a.far || 0) - (b.far || 0) || b.w - a.w), most = top ? 8 : 4, rest = g.length > most ? g.splice(top ? most - 1 : g.filter(p => p.bus).length) : [];   // 펼친 하위 블록에서는 버스만
+    res.push(...g); if (rest.length) { const m = rest.flatMap(p => p.m); res.push(pin(m, side, `${m.length} more ${side === 'W' ? 'inputs' : 'outputs'}`, { far: 99 })); }
+  }
+  for (const side of ['W', 'E']) { const g = clocks.filter(i => sideOf(P[i].d) === side); if (g.length > 6) res.push(pin(g, side, `${g.length} clocks and resets`, { far: 99, clock: 1 })); else for (const i of g) res.push(pin([i], side, P[i].n, { far: 99, clock: 1 })); }
+  for (const p of res) if (p.far && p.far < 99) p.label += ` to ${p.far} blocks`;
+  return res;
 }
 const protoName = p => (p.count > 1 ? p.count + ' ' : '') + p.name;
 
@@ -298,7 +340,7 @@ function makeEdges(md, blocks, blockPorts, ownPorts, used) {
   const know = e => {
     const all = [0, 1].map(s => protocol([...new Map(e.pins[s].filter(([q]) => q.b !== -2).map(([q, n]) => {
       const p = q.b < 0 ? md.ports[q.i] : blockPorts[q.b].md.ports[q.i];
-      return [q.i + '/' + n, [p.n, q.b < 0 ? q.drv : p.d === 'o', p.t?.split('.')[0]]];
+      return [q.i + '/' + n, [p.n, q.b < 0 ? q.drv : p.d === 'o', typeOf(p)]];
     })).values()]));
     const s = all[0] && (!all[0].soft || !all[1] || all[1].soft) ? 0 : 1, p = all[s];
     // 메모리와의 연결은 메모리를 쓰는 쪽에서 나가는 것으로 본다.
@@ -311,15 +353,21 @@ function makeEdges(md, blocks, blockPorts, ownPorts, used) {
   // 두 블록 사이의 양방향 연결은 선 하나로 합친다. 비트가 많은 쪽을 선의 방향으로 쓴다.
   const pair = new Map();
   for (const e of [...edges.values()].sort((a, b) => b.bits - a.bits)) {
-    const twin = e.a.b >= 0 && e.b.b >= 0 && pair.get(e.b.b + '>' + e.a.b);
-    if (twin) { twin.back = e.nets; twin.ret = e; twin.pins[0].push(...e.pins[1]); twin.pins[1].push(...e.pins[0]); twin.bits += e.bits; twin.toA ||= e.toB; twin.toB ||= e.toA; } else pair.set(e.a.b + '>' + e.b.b + (e.a.b < 0 || e.b.b < 0 ? e.a.p.key + e.b.p.key : ''), e);
+    // 펼친 블록과 외부 입출력은 핀마다 따로 잇고, 한 핀의 양방향은 합친다.
+    const ex = q => brief() && q.b >= 0 && blockPorts[q.b].inner ? '/' + q.p.key : '', key = (p, q) => p.b + ex(p) + '>' + q.b + ex(q);
+    if (brief() && (e.a.b === -1 || e.b.b === -1)) {
+      const k = [e.a, e.b].map(q => q.b === -1 ? q.p.key : q.b + ex(q)).join('>'), o = pair.get(k); if (!o) { pair.set(k, e); continue; }
+      const [m, z] = o.toA && !o.toB ? [e, o] : [o, e]; m.back = z.nets; m.pins[0].push(...z.pins[0]); m.pins[1].push(...z.pins[1]); m.bits = e.bits + o.bits; m.toA = m.toB = true; pair.set(k, m); continue;
+    }
+    const twin = e.a.b >= 0 && e.b.b >= 0 && pair.get(key(e.b, e.a));
+    if (twin) { twin.back = e.nets; twin.ret = e; twin.pins[0].push(...e.pins[1]); twin.pins[1].push(...e.pins[0]); twin.bits += e.bits; twin.toA ||= e.toB; twin.toB ||= e.toA; } else pair.set(key(e.a, e.b) + (e.a.b < 0 || e.b.b < 0 ? e.a.p.key + e.b.p.key : ''), e);
   }
   // 요청을 보내는 블록이 왼쪽에 오도록 선의 앞뒤를 바꾼다.
   return [...pair.values()].map(know).map(({ ret, ...e }) => ret && e.lead === 'b' ? { ...e, a: ret.a, b: ret.b, nets: e.back, back: e.nets, toA: e.toB, toB: e.toA, lead: 'a' } : e);
 }
-// 큰 흐름만 남긴다: 외부 입출력은 버스만, 겹치는 버스는 하나로, 화살표는 요청 방향으로만.
-function mainFlow(edges) {
-  const bus = e => e.proto && !e.proto.soft, kept = edges.filter(e => e.a.b !== -1 && e.b.b !== -1 || bus(e) && e.lead === 'a');
+// 큰 흐름만 남긴다: 겹치는 버스는 하나로, 여러 블록에 퍼지는 외부 신호는 이름만.
+function mainFlow(edges, md) {
+  const bus = e => e.proto && !e.proto.soft, kept = edges.filter(e => !(e.a.b === -1 && e.a.p.far || e.b.b === -1 && e.b.p.far));
   // 마스터 -> 디코더 -> 슬레이브가 있으면 마스터 -> 슬레이브로 바로 가는 같은 버스는 겹쳐 그리지 않는다.
   const next = new Map(); for (const e of kept) if (bus(e) && e.b.b >= 0) { const k = e.proto.name + e.a.b; next.has(k) ? next.get(k).set(e.b.b, e) : next.set(k, new Map([[e.b.b, e]])); }
   const out = [];
@@ -327,7 +375,8 @@ function mainFlow(edges) {
     const n = bus(e) && next.get(e.proto.name + e.a.b), mid = n && e.b.b >= 0 && [...n.keys()].find(m => m !== e.b.b && !next.get(e.proto.name + m)?.has(e.a.b) && next.get(e.proto.name + m)?.has(e.b.b));
     if (mid != null && mid !== false) { const t = next.get(e.proto.name + mid).get(e.b.b); (t.also ||= []).push(e); } else out.push(e);
   }
-  for (const e of out) if (e.lead) { e.toA = e.lead === 'b'; e.toB = !e.toA; }
+  // 화살표는 데이터가 가는 방향이다. ready만 되돌아오는 valid/ready는 한 방향으로 본다.
+  for (const e of out) if (e.back && e.proto?.soft && e.lead) { const back = e.lead === 'a' ? e.back : e.nets; if (back.reduce((s, n) => s + md.nets[n][1], 0) <= e.proto.count) { e.toA = e.lead === 'b'; e.toB = !e.toA; } }
   return out;
 }
 const allNets = e => e.back || e.also ? [...new Set([...e.nets, ...(e.back || []), ...(e.also || []).flatMap(allNets)])] : e.nets;
@@ -398,7 +447,7 @@ async function layout(path, modId) {
     return { md: cmd, vis: inner ? inner.ports : O.simple ? bundledPorts(cmd) : visiblePorts(b.path, cmd), inner, detail };
   }));
   if (brief()) kids.forEach((k, i) => { k.same = blocks.some((b, j) => j !== i && b.mod === blocks[i].mod); });
-  let own = O.simple ? bundledPorts(md) : visiblePorts(path, md);
+  let own = brief() ? pinPorts(md, blocks, !path.includes(SEP)) : O.simple ? bundledPorts(md) : visiblePorts(path, md);
   let used = new Set(), edges = makeEdges(md, blocks, kids, own, used), all = 0; const wired = new Set();
   const fi = blocks.findIndex(b => b.path === S.focus.get(path));
   if (fi >= 0) {   // 집중 보기: 고른 블록과 바로 이어진 블록만 남긴다
@@ -406,10 +455,11 @@ async function layout(path, modId) {
     for (const e of edges) if (at(e, fi)) keep.add(e.a.b).add(e.b.b);
     all = blocks.length; blocks = blocks.filter((b, i) => keep.has(i)); kids = kids.filter((k, i) => keep.has(i)); used = new Set();
     const me = blocks.findIndex(b => b.path === S.focus.get(path));
+    if (brief()) own = pinPorts(md, blocks.map((b, i) => i === me ? b : { insts: [] }), !path.includes(SEP)).filter(p => p.m.some(i => blocks[me].insts.some(q => q.c.some((n, k) => k % 2 && n === md.ports[i].net))));
     edges = makeEdges(md, blocks, kids, own, used).filter(e => at(e, me));
   }
   for (const e of edges) for (const q of [e.a, e.b]) used.add(q.b + '/' + q.p.key);
-  if (brief()) edges = mainFlow(edges);
+  if (brief()) edges = mainFlow(edges, md);
   for (const e of edges) for (const q of [e.a, e.b]) wired.add(q.b + '/' + q.p.key);
   if (O.hideNc) {
     own = own.filter(p => used.has('-1/' + p.key));
@@ -419,8 +469,8 @@ async function layout(path, modId) {
 
   const ch = [], loose = [], pid = (b, p) => b + '/' + p.key;
   // 큰 흐름 화면에서는 한 곳에서 나가는 같은 종류의 선을 한 줄기로 모은다. 받는 쪽은 보내는 상대가 똑같은 선끼리만 모아야 없는 연결로 읽히지 않는다.
-  const kind = e => e.proto?.name || '', fan = new Map(); if (brief()) for (const e of edges) { const k = e.a.b + kind(e); fan.set(k, (fan.get(k) || '') + ',' + e.b.b); }
-  for (const e of edges) { e.ka = e.a.b + kind(e); e.kb = e.b.b + kind(e) + '<' + fan.get(e.ka)?.split(',').sort(); }
+  const kind = e => e.proto?.name || '', spot = q => q.b + (q.b < 0 || !kids[q.b].detail ? '/' + q.p.key : ''), fan = new Map(); if (brief()) for (const e of edges) { const k = spot(e.a) + kind(e); fan.set(k, (fan.get(k) || '') + ',' + spot(e.b)); }
+  for (const e of edges) { e.ka = spot(e.a) + kind(e); e.kb = spot(e.b) + kind(e) + '<' + fan.get(e.ka)?.split(',').sort(); }
   const joint = (q, i) => q === edges[i].a ? edges[i].ka : edges[i].kb;
   // 간단히 보기에서는 연결선마다 붙는 자리를 따로 두어 선이 겹치지 않게 한다.
   const ends = blocks.map(() => []), eid = (q, i) => { if (q.b < 0 || !kids[q.b].detail) return pid(q.b, q.p); const id = pid(q.b, q.p) + '/' + (brief() ? joint(q, i) : i); if (!ends[q.b].some(x => x[0] === id)) ends[q.b].push([id, q.p.side]); return id; };
@@ -506,10 +556,9 @@ async function layout(path, modId) {
   W = Math.max(W, textW(D.modules[modId].n, 15, true) + 130);
   const ports = [], gx = W - padX * 2 - g.width;   // 폭이 늘어난 만큼 오른쪽 경계 포트의 선을 늘린다
   for (const p of bound) { const n = at.get('x' + p.key); ports.push({ ...p, y: n.y + padY + 7, lx: n.x + padX, lw: n.width }); }
-  if (brief()) for (const p of nc) ports.push({ ...p, y: H / 2, nc: true, lx: null, ghost: true });   // 바깥 선이 붙을 자리만 남긴다
-  if (O.simple) nc.length = 0;
+  if (O.simple && !brief()) nc.length = 0;
   const ys = { W: H + 14, E: H + 14 };
-  for (const p of nc) { ports.push({ ...p, y: ys[p.side], nc: !used.has('-1/' + p.key), lx: null }); ys[p.side] += PH; }
+  for (const p of nc) { ports.push({ ...p, y: ys[p.side], nc: !used.has('-1/' + p.key), lx: null }); ys[p.side] += p.pin ? 24 : PH; }
   if (nc.length) H = Math.max(ys.W, ys.E);
   H += 22;
   const lines = g.edges.map((ge, i) => {
@@ -813,7 +862,7 @@ function busLabels(L, z) {   // z: 축소했을 때 글자가 선보다 상대�
   // 화살촉 자리는 비워 둔다.
   for (const e of L.lines) for (const [on, p, q] of [[e.toB, e.pts.at(-1), e.pts.at(-2)], [e.toA, e.pts[0], e.pts[1]]]) if (on) { const x = p[0] - Math.sign(p[0] - q[0]) * 13; put.push([Math.min(x, p[0]), p[1] - 4, Math.max(x, p[0]), p[1] + 4]); }
   L.lines.forEach((e, n) => {
-    if (e.bits < 2 || brief() && (!O.proto || !e.proto || e.proto.soft)) return;
+    if (e.bits < 2 || brief() && (!O.proto || !e.proto || e.proto.soft || e.a.b === -1 || e.b.b === -1)) return;
     const mates = brief() ? L.lines.map(o => o.ka === e.ka || o.kb === e.kb) : [];
     if (mates.some((v, i) => v && i < n)) return;   // 한 줄기에는 이름을 한 번만
     const name = O.proto && e.proto && !e.proto.soft && protoName(e.proto), bits = full(e.bits);
@@ -876,23 +925,24 @@ function container(L, x, y, depth, info) {
   strong.forEach(e => wire(e, true));
   // 경계 포트: 테두리에서 안쪽 이름표까지 잇는다.
   for (const p of L.ports) {
-    if (p.ghost) continue;
     const west = p.side === 'W', bx = west ? x : x + w, py = y + p.y * k;
     if (py < -20 * g || py > VH + 20 * g) continue;
     if (p.lx != null) {
       const ex = x + (west ? p.lx + p.lw : p.lx) * k;
       const lit = net && p.m.some(i => net.has(L.md.ports[i].net));
       ctx.strokeStyle = lit ? C.acc : p.role === 'c' ? C.clk : p.role === 'r' ? C.rst : p.w > 1 ? C.bus : C.wire;
-      ctx.globalAlpha = lit ? 1 : hl || dimmed ? .2 : 1; ctx.lineWidth = pen((p.w > 1 || p.bundle ? 1.6 : .9) + (lit ? .9 : 0));
+      ctx.globalAlpha = lit ? 1 : hl || dimmed ? .2 : 1; ctx.lineWidth = pen((p.w > 1 || p.bundle && !p.pin ? 1.6 : .9) + (lit ? .9 : 0));
       const Y = sn(py, ctx.lineWidth), q = [[ex, Y], [bx, Y]], hd = p.tip && k > .25 && arrow(q, ctx.lineWidth, 0);
       ctx.beginPath(); ctx.moveTo(cx(q[0][0]), cy(q[0][1])); ctx.lineTo(cx(q[1][0]), cy(q[1][1])); ctx.stroke();
       if (hd) { ctx.fillStyle = ctx.strokeStyle; head(hd); }
       ctx.globalAlpha = 1;
     }
     if (!p.bundle) portMark(p, bx, py, west, pa);
-    const tx = west ? x + (p.lx != null ? p.lx + 6 : 8) * k : p.lx != null ? x + (p.lx + p.lw - 6) * k : bx - 8 * k, tpx = p.bundle && !exporting ? Math.max(10 * k, 11) : 10 * k, pl = p.bundle ? +(k > .45) : pa, tw = textW(portText(p), tpx);
+    if (p.pin) { const z = 3.5 * Math.min(1, Math.max(.6, k)) * g; ctx.fillStyle = C.bg; ctx.strokeStyle = C.boxS; ctx.lineWidth = pen(1); ctx.fillRect(...box(bx - z, py - z, 2 * z, 2 * z)); ctx.strokeRect(...box(bx - z, py - z, 2 * z, 2 * z)); }
+    const off = p.pin ? Math.max(8 * k, 9 * g) : 8 * k, tx = west ? x + (p.lx != null ? (p.lx + 6) * k : off) : p.lx != null ? x + (p.lx + p.lw - 6) * k : bx - off, tpx = p.bundle && !exporting ? Math.max(10 * k, 11) : 10 * k, pl = p.bundle ? +(k > .45) : pa, tw = textW(portText(p), tpx);
     if (pl > .02 && tw) { ctx.globalAlpha = Math.min(1, pl * 6); ctx.fillStyle = back; ctx.fillRect(west ? tx - 3 : tx - tw - 3, py - tpx * .6, tw + 6, tpx * 1.2); ctx.globalAlpha = 1; }
-    label(portText(p), tx, py, tpx, p.closed ? C.acc : p.nc ? C.dim : C.text, west ? 'left' : 'right', false, pl);
+    label(portText(p), tx, py, tpx, p.closed ? C.acc : p.nc && !p.pin ? C.dim : C.text, west ? 'left' : 'right', false, pl);
+    if (p.pin && pl) hits.push({ x: west ? bx - 5 : tx - tw, y: py - 8, w: tw + Math.abs(tx - bx) + 5, h: 16, tip: p.m.slice(0, 14).map(i => { const q = L.md.ports[i]; return `${{ i: 'in', o: 'out', b: 'inout', f: 'interface' }[q.d] || ''} ${q.n}${q.w > 1 ? ` [${q.w - 1}:0]` : ''}`; }).join('\n') + (p.m.length > 14 ? `\n+${p.m.length - 14} more` : '') });
     groupHit(p, L.path, west ? tx : tx - tw, py, tw);
   }
   if (L.logic) {
