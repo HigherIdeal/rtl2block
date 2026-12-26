@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 # 이름을 바꾸려면 아래 APP_NAME 한 줄만 고친다.
 set(APP_NAME rtl2block)
-project(${APP_NAME} VERSION 0.3.0 LANGUAGES C CXX)
+project(${APP_NAME} VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

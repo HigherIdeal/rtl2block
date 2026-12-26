@@ -16,6 +16,7 @@
   <button id="bMore" title="Expand all visible blocks by one level">Expand</button>
   <button id="bFold">Collapse</button>
   <button id="bFit" title="Shortcut: F">Fit</button>
+  <button id="bWires" title="Switch between the main flow and every connection">Show all wires</button>
   <button id="bAuto" hidden title="Discard moved positions and lay out automatically">Auto layout</button>
   <button id="bFF">FF report</button>
   <button id="bIssues" hidden></button>
@@ -24,6 +25,7 @@
   <details id="views" class="pop"><summary>Views</summary><div class="menu"><form id="viewForm" class="row"><input id="viewName" placeholder="View name"><button>Save this view</button></form><div id="viewList"></div></div></details>
   <details id="exp" class="pop"><summary>Export</summary><div class="menu"><button id="bSvg">Save SVG</button><button id="bPdf">Save PDF (choose PDF in the print dialog)</button></div></details>
   <details id="opts" class="pop"><summary>Options</summary><div class="menu">
+    <label><input type="checkbox" data-o="brief"> Main flow only (buses and data paths)</label>
     <label><input type="checkbox" data-o="simple"> Simple view (hide ports, merge lines)</label>
     <label><input type="checkbox" data-o="hideClk"> Hide clocks and resets</label>
     <label><input type="checkbox" data-o="stack"> Stack repeated instances</label>
