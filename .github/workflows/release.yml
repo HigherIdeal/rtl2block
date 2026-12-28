@@ -1,0 +1,37 @@
+# Actions 탭의 Run workflow로 실행한다.
+# 빌드하고 시험한 뒤 CMakeLists.txt의 버전으로 태그와 릴리즈를 만든다.
+name: Release
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: 도구 설치
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cmake ninja-build
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q ziglang==0.17.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: 빌드
+        run: ./package.sh
+      - name: 시험
+        run: |
+          tar xzf dist/rtl2block-linux.tar.gz -C "$RUNNER_TEMP"
+          tests/run.sh "$RUNNER_TEMP/rtl2block/rtl2block"
+      - name: 릴리즈
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^project(.* VERSION \([0-9.]*\) .*/\1/p' CMakeLists.txt)
+          {
+            cat .github/release-notes.md
+            echo
+            echo "### $v에서 바뀐 점"
+            awk -v v="$v" '/^## /{on = $2 == v; next} on' CHANGELOG.md
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "v$v" dist/* --target "$GITHUB_SHA" --title "rtl2block $v" --notes-file "$RUNNER_TEMP/notes.md"

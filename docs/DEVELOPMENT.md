@@ -28,3 +28,8 @@ slang은 빌드할 때 내려받습니다. 사본이 있으면 `SLANG_DIR`로 �
 
     tests/run.sh <실행 파일>      # 분석 결과와 버스 인식 (Python 3, 일부는 Node)
     tests/mini_soc.sh             # 예제 설계 시뮬레이션 (Verilator 5)
+
+## 릴리즈
+
+1. `CMakeLists.txt`와 `src/app.manifest`의 버전을 올리고 `CHANGELOG.md`에 같은 버전의 항목을 씁니다.
+2. GitHub의 Actions에서 Release를 골라 Run workflow를 누릅니다. 빌드와 시험을 거쳐 태그와 릴리즈가 만들어집니다.
