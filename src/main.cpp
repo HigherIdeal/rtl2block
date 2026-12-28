@@ -74,7 +74,7 @@ static std::string findProgram(const std::string& name) {
 }
 
 // 띄우는 데 성공하면 true. 곧바로 오류로 끝나면 false를 돌려 다음 후보를 쓰게 한다.
-static bool launch(const std::string& path, std::vector<std::string> args) {
+static bool launch(const std::string& path, std::vector<std::string> args, int waitMs = 3000) {
     // EDA 툴 환경의 라이브러리 경로가 시스템 브라우저를 깨뜨리는 일이 흔해서 빼고 넘긴다.
     std::vector<char*> env, argv{const_cast<char*>(path.c_str())};
     for (char** e = environ; *e; e++)
@@ -94,7 +94,7 @@ static bool launch(const std::string& path, std::vector<std::string> args) {
     posix_spawn_file_actions_destroy(&io);
     posix_spawnattr_destroy(&attr);
     if (failed) return false;
-    for (int i = 0; i < 30; i++) {
+    for (int t = 0; t < waitMs; t += 100) {
         int st = 0;
         if (waitpid(pid, &st, WNOHANG) == pid) return WIFEXITED(st) && WEXITSTATUS(st) == 0;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -130,6 +130,61 @@ static void openBrowser(const std::string& url, const std::string& wanted) {
         if (open(name)) return;
     fprintf(stderr, "브라우저를 띄우지 못했습니다. 위의 화면 주소를 브라우저에 붙여 넣으세요.\n");
 #endif
+}
+
+// 소스를 vi 계열 편집기로 연다. 연 프로그램 이름을 돌려주고, 못 열면 빈 문자열.
+// editor는 gvim, vim, vi 중 하나이거나, 비어 있으면 있는 것을 순서대로 쓴다.
+static std::string openEditor(const std::string& editor, const std::string& file, size_t line) {
+    std::vector<std::string> names = editor.empty() ? std::vector<std::string>{"gvim", "vim", "vi"}
+                                                    : std::vector<std::string>{editor};
+    const std::string at = "+" + std::to_string(line ? line : 1);
+#ifdef _WIN32
+    auto find = [](const std::string& name) -> std::string {
+        char buf[MAX_PATH];
+        if (SearchPathA(nullptr, name.c_str(), ".exe", MAX_PATH, buf, nullptr)) return buf;
+        for (auto var : {"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"}) {
+            const char* base = getenv(var);
+            if (!base) continue;
+            std::error_code ec;
+            for (auto dir : {fs::path(base) / "Vim", fs::path(base) / "Programs" / "Vim"})
+                for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+                    if (auto p = it->path() / (name + ".exe"); fs::exists(p, ec)) return p.string();
+            if (auto p = fs::path(base) / "Git" / "usr" / "bin" / (name + ".exe"); fs::exists(p, ec)) return p.string();
+        }
+        return "";
+    };
+    auto run = [](const std::string& exe, const std::string& args) {
+        return reinterpret_cast<INT_PTR>(ShellExecuteA(nullptr, "open", exe.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL)) > 32;
+    };
+    const std::string quoted = "\"" + file + "\"";
+    for (auto& name : names) {
+        auto exe = find(name);
+        // gvim은 창 하나에 탭으로 모은다.
+        std::string remote = name == "gvim" ? "--servername RTL2BLOCK --remote-tab-silent " : "";
+        if (!exe.empty() && run(exe, remote + at + " " + quoted)) return name;
+    }
+    if (editor.empty() && run("notepad.exe", quoted)) return "Notepad";
+#else
+    if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return "";
+    // 터미널마다 실행할 명령을 넘기는 방법이 다르다.
+    static const std::pair<const char*, const char*> terminals[] = {
+        {"gnome-terminal", "--"}, {"ptyxis", "--"}, {"konsole", "-e"}, {"xfce4-terminal", "-x"},
+        {"mate-terminal", "-x"},  {"xterm", "-e"},  {"x-terminal-emulator", "-e"}};
+    for (auto& name : names) {
+        auto exe = findProgram(name);
+        if (exe.empty()) continue;
+        if (name == "gvim") {
+            // 창 하나에 탭으로 모은다. 이 기능이 없는 gvim이면 새 창으로 연다.
+            if (launch(exe, {"--servername", "RTL2BLOCK", "--remote-tab-silent", at, file}, 1000) ||
+                launch(exe, {at, file}, 1000))
+                return name;
+            continue;
+        }
+        for (auto& [term, flag] : terminals)
+            if (auto t = findProgram(term); !t.empty() && launch(t, {flag, exe, at, file}, 1000)) return name;
+    }
+#endif
+    return "";
 }
 
 static std::string u8(const fs::path& p) {
@@ -280,6 +335,27 @@ static Response api(const Request& r) {
         size_t id = it == r.query.end() ? size_t(-1) : size_t(strtoull(it->second.c_str(), nullptr, 10));
         if (id >= design.modules.size()) return error(404, "No such module");
         return {200, "application/json; charset=utf-8", design.modules[id]};
+    }
+    if (r.path == "/api/edit" && r.method == "POST") {  // 파일 이름이 아니라 모듈 번호만 받는다
+        auto id = r.query.find("id"), ed = r.query.find("editor");
+        std::string editor = ed == r.query.end() ? "" : ed->second;
+        if (!editor.empty() && editor != "gvim" && editor != "vim" && editor != "vi") return error(400, "Unknown editor");
+        std::pair<std::string, size_t> at;
+        {
+            std::lock_guard g(lock);
+            size_t n = id == r.query.end() ? size_t(-1) : size_t(strtoull(id->second.c_str(), nullptr, 10));
+            if (n < design.sources.size()) at = design.sources[n];
+        }
+        std::error_code ec;
+        if (at.first.empty() || !fs::exists(fs::path(at.first), ec)) return error(404, "Source file not found");
+        auto used = openEditor(editor, at.first, at.second);
+        if (used.empty())
+#ifdef _WIN32
+            return error(500, "Could not find " + editor + ". Install Vim or add it to PATH");
+#else
+            return error(500, "Could not start " + (editor.empty() ? "gvim, vim or vi" : editor) + (editor == "gvim" ? "" : " (vim and vi also need a terminal such as gnome-terminal or xterm)"));
+#endif
+        return {200, "application/json; charset=utf-8", "{\"editor\":" + jsonStr(used) + "}"};
     }
     if (r.path == "/api/signals") {  // 신호 이름 검색: [[모듈 id, net 번호, 이름], ...]
         auto it = r.query.find("q");

@@ -47,5 +47,11 @@ td.r{white-space:nowrap}
 #fsmView:focus{outline:none}#fsmTable td{overflow-wrap:normal}#fsmTable td:nth-child(4){overflow-wrap:anywhere}
 #fsmView path,#fsmView rect,#fsmView circle{vector-effect:non-scaling-stroke}
 @media(max-width:1500px){header{gap:4px;padding:5px 8px}header button,header select,header summary,header input{padding:3px 7px;font-size:13px}header #search{width:150px}}
+#ports .menu{width:460px;max-width:92vw}#portMods{max-height:62vh;overflow:auto}#portFind{min-width:0;width:auto}
+.ports{padding-left:16px}#side .ports{padding-left:0}.ports details>.prow{padding-left:34px}.ports>.prow{padding-left:16px}
+.ports summary,.pmod>summary{cursor:pointer;padding:1px 0;border:0;list-style:revert}.pmod>summary{font-weight:bold}.pmod{margin-bottom:3px}
+.pop .ports summary,.pop .pmod>summary{display:list-item;border:0;padding:1px 0}
+.pick1{display:inline-flex;gap:5px;align-items:center;min-width:0;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;cursor:pointer}.pick1 input{flex:none;margin:0}
+.prow{display:grid;grid-template-columns:1fr 62px 44px;gap:6px}.prow .r{text-align:right}
 /* <dialog>가 없는 구버전 브라우저 */
 dialog.old{display:none}dialog.old[open]{display:block;position:fixed;z-index:20;left:50%;top:50%;transform:translate(-50%,-50%);overflow:auto;box-shadow:0 0 0 100vmax #0006}

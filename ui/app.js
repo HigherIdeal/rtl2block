@@ -41,7 +41,7 @@ let D = null, topIdx = 0, mods = new Map();
 let past = [], posV = 0;                 // 옮기기 되돌리기 기록
 let S;                                  // 펼침 상태
 const resetState = () => { S = { open: new Set(), groups: new Set(), unstacked: new Set(), pos: new Map(), focus: new Map() }; past = []; cache.clear(); nodes.clear(); sel = null; hl = null; };
-const O = { brief: true, simple: true, hideClk: true, stack: true, group: true, hideNc: false, logic: false, proto: true, auto: true, dark: false, color: 'type' };
+const O = { brief: true, simple: true, hideClk: true, stack: true, group: true, hideNc: false, logic: false, proto: true, auto: true, dark: false, color: 'type', editor: '' };
 // 옵션과 뷰는 실행할 때마다 포트가 바뀌므로 브라우저 대신 실행 파일 쪽에 저장한다.
 const store = (key, val) => api('/api/store?key=' + encodeURIComponent(key), val === undefined ? {} : { method: 'POST', body: JSON.stringify(val) });
 const brief = () => O.brief && O.simple;   // 큰 흐름만 보는 기본 화면
@@ -53,12 +53,19 @@ const getMod = id => {
     const now = modNow, p = api('/api/module?id=' + id).then(md => {
       md.netDom = new Map(); for (let i = 0; i < md.nd.length; i += 2) md.netDom.set(md.nd[i], md.nd[i + 1]);
       md.netRst = new Map(); for (let i = 0; i < md.rnd.length; i += 2) md.netRst.set(md.rnd[i], md.rnd[i + 1]);
-      now.set(id, md); return md;
+      md.mod = id; now.set(id, md); return md;
     });
     p.catch(() => mods.delete(id)); mods.set(id, p);
   }
   return mods.get(id);
 };
+
+/* ---------- 숨긴 포트 ---------- */
+// 모듈 이름 -> 체크를 푼 포트 이름들. 같은 모듈의 모든 인스턴스에 적용하고 설계 폴더마다 저장한다.
+let H = new Map();
+const isOn = (md, i) => { const h = H.get(D.modules[md.mod].n); return !h || !h.has(md.ports[i].n); };
+const packHidden = () => [...H].filter(([, s]) => s.size).map(([n, s]) => [n, [...s]]);
+const loadHidden = list => { H = new Map((list || []).map(([n, a]) => [n, new Set(a)])); };
 
 /* ---------- 포트 묶기 ---------- */
 const sideOf = d => d === 'o' || d === 'b' ? 'E' : 'W';
@@ -98,7 +105,7 @@ const commonPrefix = a => { let p = a[0]; for (const s of a) while (!s.startsWit
 // 간단히 보기: 블록마다 들어오는 쪽과 나가는 쪽 연결점을 하나씩만 둔다.
 function bundledPorts(md) {
   return ['W', 'E'].map(side => {
-    const m = md.ports.map((p, i) => i).filter(i => sideOf(md.ports[i].d) === side && !(O.hideClk && roleOf(md.ports[i])));
+    const m = md.ports.map((p, i) => i).filter(i => sideOf(md.ports[i].d) === side && isOn(md, i) && !(O.hideClk && roleOf(md.ports[i])));
     return { key: side, m, side, bundle: true, label: side === 'W' ? 'Inputs' : m.some(i => md.ports[i].d !== 'o') ? 'I/Os' : 'Outputs', w: m.reduce((s, i) => s + md.ports[i].w, 0), role: '' };
   }).filter(p => p.m.length);
 }
@@ -106,7 +113,7 @@ function bundledPorts(md) {
 function visiblePorts(path, md) {
   const out = [], P = md.ports;
   for (const dirs of [['i', '?'], ['f'], ['o'], ['b']]) {
-    const idx = P.map((p, i) => i).filter(i => dirs.includes(P[i].d) && !(O.hideClk && roleOf(P[i])));
+    const idx = P.map((p, i) => i).filter(i => dirs.includes(P[i].d) && isOn(md, i) && !(O.hideClk && roleOf(P[i])));
     if (!idx.length) continue;
     const groups = O.group && idx.length > 8 && dirs[0] !== 'f' ? splitByPrefix(idx, P) : idx.map(i => [i]);
     for (const m of groups) {
@@ -236,8 +243,9 @@ const textW = (t, px, bold) => { const p = Math.min(px, BIG); mctx.font = `${bol
 const cache = new Map();                // 경로 -> { sig, layout }
 const nodes = new Map();                // 경로 -> { mod, inst, parent } (강조 추적과 검색용)
 
+let hideV = 0;                          // 숨긴 포트가 바뀔 때마다 늘린다
 const under = (set, path) => [...set].filter(x => x === path || x.startsWith(path + SEP)).sort().join('\f');
-const baseSig = path => [brief(), O.simple, O.hideClk, O.stack, O.group, O.hideNc, O.logic, O.proto].join() + '\v' + [S.open, S.groups, S.unstacked].map(s => under(s, path)).join('\v') + '\v' + [...S.focus].filter(([p]) => p === path || p.startsWith(path + SEP)).sort().join('\f') + '\v' + [...S.pos].filter(([p]) => p.startsWith(path + SEP)).map(([p, o]) => p + o.v).sort().join('\f');
+const baseSig = path => [brief(), O.simple, O.hideClk, O.stack, O.group, O.hideNc, O.logic, O.proto, hideV].join() + '\v' + [S.open, S.groups, S.unstacked].map(s => under(s, path)).join('\v') + '\v' + [...S.focus].filter(([p]) => p === path || p.startsWith(path + SEP)).sort().join('\f') + '\v' + [...S.pos].filter(([p]) => p.startsWith(path + SEP)).map(([p, o]) => p + o.v).sort().join('\f');
 const sigOf = path => baseSig(path) + '\v' + ((S.pos.get(path) || {}).v || 0);
 
 /* ---------- 버스 프로토콜 알아보기 ---------- */
@@ -280,6 +288,7 @@ function pinPorts(md, blocks, top) {
   blocks.forEach((b, bi) => { for (const inst of b.insts) for (let k = 1; k < inst.c.length; k += 2) { const n = inst.c[k]; at.has(n) ? at.get(n).add(bi) : at.set(n, new Set([bi])); } });
   const clocks = [];
   P.forEach((p, i) => {
+    if (!isOn(md, i)) return;
     if (O.hideClk && roleOf(p)) { if (top) clocks.push(i); return; }
     const to = p.net != null && at.get(p.net), k = to ? [...to].sort((a, b) => a - b).join() : '';
     groups.has(k) ? groups.get(k).push(i) : groups.set(k, [i]);
@@ -641,12 +650,14 @@ function arrange(L, P) {
   for (const side of ['W', 'E']) { let y = -99; for (const p of ports.filter(p => p.side === side).sort((a, b) => a.y - b.y)) y = p.y = Math.max(p.y, y + 15); }
   const lab = Math.max(0, ...ports.filter(p => p.side === 'E' && p.lx != null).map(p => p.lw));
   const W = Math.max(L.w, ...put.map(o => o.x + o.w + 66 + lab)), H = Math.max(L.h, ...put.map(o => o.y + o.h + 30), ...ports.map(p => p.y + 22)), gw = W - L.w;
-  for (const p of ports) if (p.side === 'E' && p.lx != null) p.lx += gw;
+  for (const p of ports) if (p.side === 'E' && p.lx != null) {
+    const x = p.lx; p.lx = Math.max(x + gw, ...put.filter(o => p.y > o.y - 10 && p.y < o.y + o.h + 10).map(o => o.x + o.w + 30)); p.dx = p.lx - x;   // 커진 블록에 외부 핀이 가리지 않게
+  }
 
   // 양 끝이 똑같이 움직였고 다른 블록에 걸리지 않는 선은 원래 경로를 쓰고, 나머지만 다시 긋는다.
   const by = new Map(L.ports.map((p, i) => [p.key, i]));
   const ref = (q, pt) => {
-    if (q.b === -1) { const i = by.get(q.p.key), p = ports[i]; return { x: p.side === 'W' ? p.lx + p.lw : p.lx, y: p.y, dx: p.side === 'E' ? gw : 0, dy: p.y - L.ports[i].y, dir: p.side === 'W' ? 1 : -1, id: '-1/' + q.p.key }; }
+    if (q.b === -1) { const i = by.get(q.p.key), p = ports[i]; return { x: p.side === 'W' ? p.lx + p.lw : p.lx, y: p.y, dx: p.dx || 0, dy: p.y - L.ports[i].y, dir: p.side === 'W' ? 1 : -1, id: '-1/' + q.p.key }; }
     const a = q.b === -2 ? L.logic : L.boxes[q.b], o = q.b === -2 ? logic : boxes[q.b], dx = o.x - a.x, dy = o.y - a.y, west = Math.abs(pt[0] - a.x) < Math.abs(pt[0] - a.x - a.w);
     return { x: west ? o.x : o.x + o.w, y: pt[1] + dy, dx, dy, dir: west ? -1 : 1, o, id: q.b + '/' + q.p.key + (o.detail ? '/' + pt[1] : '') };
   };
@@ -997,7 +1008,7 @@ function container(L, x, y, depth, info) {
     const tx = Math.max(x, Math.min(0, x + w - tw - 50 * u));
     ctx.globalAlpha = .93; ctx.fillStyle = back; ctx.fillRect(...box(tx + 2 * u, ty + 2 * u, Math.min(w - 4 * u, tw + 48 * u), hh - 3 * u)); ctx.globalAlpha = 1;
     label(tp.t, tx + 12 * u, ty + hh / 2, tp.px, C.text, 'left', true);
-    if (depth) hits.push({ x: tx, y: ty, w: Math.min(w, tw + 48 * u), h: hh, node: { path: L.path, mod: L.mod }, bg: true, grip: true, tip: 'Drag to move' });
+    if (depth) hits.push({ x: tx, y: ty, w: Math.min(w, tw + 48 * u), h: hh, node: { path: L.path, mod: L.mod }, bg: true, grip: true, tip: 'Drag to move, double-click to open the source' });
     if (L.all && !exporting) {
       const t = `Showing ${L.boxes.length} of ${L.all}. Show all`, px = pin ? 13 : Math.max(11, 12 * k), fx = tx + tw + (depth ? 48 : 24) * u, fw = textW(t, px);
       if (fx + fw + 8 < x + w) { ctx.fillStyle = back; ctx.fillRect(...box(fx - 4, ty + 2 * u, fw + 8, hh - 3 * u)); label(t, fx, ty + hh / 2, px, C.acc, 'left', false); hits.push({ x: fx - 4, y: ty, w: fw + 8, h: hh, act: () => focusOn(L.path, null), cursor: 'pointer' }); }
@@ -1256,13 +1267,106 @@ cv.addEventListener('pointerup', e => {
 const cancelDrag = () => { if (drag && drag.mv) endMove(drag.mv); drag = null; draw(); };
 cv.addEventListener('pointercancel', cancelDrag);
 cv.addEventListener('pointerleave', () => { $('tip').hidden = true; if (hover) { hover = null; draw(); } });
-cv.addEventListener('dblclick', e => { const h = hitAt(e.offsetX, e.offsetY); if (h && h.node) zoomTo(locate(h.node.path)); });
+cv.addEventListener('dblclick', e => { const h = hitAt(e.offsetX, e.offsetY); if (!h || !h.node) return; h.bg && !h.grip ? zoomTo(locate(h.node.path)) : openSource(h.node.mod); });
 cv.addEventListener('wheel', e => {
   e.preventDefault(); if (drag) return; anim++;
   const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 16 : 1) * (e.ctrlKey ? .01 : .0016)), k = Math.min(1e6, Math.max(1e-4, V.k * f));
   V.x = e.offsetX - (e.offsetX - V.x) * k / V.k; V.y = e.offsetY - (e.offsetY - V.y) * k / V.k; V.k = k; draw();
 }, { passive: false });
 new ResizeObserver(draw).observe($('stage'));
+
+/* ---------- 포트 고르기 ---------- */
+// 포트를 버스와 이름 앞말로 묶는다. 묶음 하나가 체크박스 하나다.
+function portSets(md) {
+  const P = md.ports, out = [], tok = i => P[i].n.split('_');
+  const bus = m => { const q = protocol(m.map(i => [P[i].n, P[i].d === 'i', typeOf(P[i])])); return q && !q.soft ? q : null; };
+  const names = m => m.length === 1 ? P[m[0]].n : commonPrefix(m.map(i => P[i].n)).replace(/_[^_]+$/, '_') + '*';
+  const cut = (m, depth) => {
+    const q = bus(m);
+    if (q && q.count === 1) {
+      const set = new Set(q.names), rest = m.filter(i => !set.has(bare1(P[i].n)));
+      if (depth && rest.length <= m.length * .3 && !bus(rest)) { out.push({ m, label: `${names(m)} (${q.name})` }); return []; }
+    }
+    if (depth && m.length <= 12 && !(q && q.count > 1)) { out.push({ m, label: names(m) }); return []; }
+    const sub = new Map(); for (const i of m) { const t = tok(i).slice(0, depth + 1).join('_'); sub.has(t) ? sub.get(t).push(i) : sub.set(t, [i]); }
+    if (sub.size === 1) { if (depth < Math.max(...m.map(i => tok(i).length))) return cut(m, depth + 1); out.push({ m, label: names(m) }); return []; }
+    const left = []; for (const g of sub.values()) if (g.length > 1) left.push(...cut(g, depth + 1)); else left.push(...g);
+    if (depth && left.length) { out.push({ m: left, label: names(left) }); return []; }
+    return left;
+  };
+  const clocks = [], plain = [];
+  P.forEach((p, i) => p.d === 'f' ? out.push({ m: [i], label: p.n + (p.t ? ` (${p.t})` : '') }) : roleOf(p) ? clocks.push(i) : plain.push(i));
+  let left = plain.length ? cut(plain, 0) : [];
+  for (let q; left.length > 1 && (q = bus(left));) {   // 앞말이 없는 버스 (paddr, psel, ...)
+    const set = new Set(q.names), m = left.filter(i => set.has(bare1(P[i].n))); if (!m.length) break;
+    out.push({ m, label: protoName(q) }); left = left.filter(i => !m.includes(i));
+  }
+  out.sort((a, b) => a.m[0] - b.m[0]);
+  if (left.length) out.push({ m: left, label: out.length ? 'Other ports' : 'Ports' });
+  if (clocks.length) out.push({ m: clocks, label: 'Clocks and resets' });
+  return out;
+}
+const DIR = { i: 'input', o: 'output', b: 'inout', f: 'interface', '?': 'unknown' };
+let hideTimer = 0;
+function setPorts(list, on) {   // list: [모듈 이름, 포트 이름들]의 목록
+  for (const [n, names] of list) { const h = H.get(n) || new Set(); for (const p of names) on ? h.delete(p) : h.add(p); H.set(n, h); }
+  syncPorts(); clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => {   // 잇달아 누르면 한 번만 다시 배치한다
+    hideV++; store('ports:' + D.root, packHidden()).catch(e => console.warn(e.message));
+    busy('Laying out…', relayout);
+  }, 200);
+}
+function syncPorts() {
+  document.querySelectorAll('input.port').forEach(c => { const [n, names] = c.what, h = H.get(n), off = h ? names.filter(p => h.has(p)).length : 0; c.checked = !off; c.indeterminate = off > 0 && off < names.length; });
+  let n = 0; if (D) { const real = new Map(); for (const md of modNow.values()) { const k = D.modules[md.mod].n; if (!real.has(k)) real.set(k, md.ports); } for (const [k, h] of H) n += real.has(k) ? real.get(k).filter(p => h.has(p.n)).length : 0; }
+  $('portSum').textContent = n ? `Ports (${full(n)} hidden)` : 'Ports';
+}
+const portBox = (mod, names, text) => {
+  const l = el('label', 'pick1'), c = el('input', 'port'); c.type = 'checkbox'; c.what = [mod, names];
+  c.onchange = () => setPorts([c.what], c.checked); l.onclick = e => e.stopPropagation(); l.append(c, el('span', '', text)); return l;
+};
+// 한 모듈의 묶음 목록. find가 있으면 이름이 맞는 포트만 남긴다.
+function portList(md, find = '', open = false) {
+  const mod = D.modules[md.mod].n, box = el('div', 'ports'), shownNames = [];
+  for (const g of portSets(md)) {
+    const m = find && !g.label.toLowerCase().includes(find) ? g.m.filter(i => md.ports[i].n.toLowerCase().includes(find)) : g.m; if (!m.length) continue;
+    const names = m.map(i => md.ports[i].n); shownNames.push(...names);
+    const rows = d => { for (const i of m) { const p = md.ports[i], r = el('div', 'prow'); r.append(portBox(mod, [p.n], p.n + (p.t && p.d !== 'f' ? ` (${p.t})` : '')), el('span', 'dim', DIR[p.d]), el('span', 'dim r', p.d === 'f' ? '' : p.w)); d.append(r); } syncPorts(); };
+    if (g.m.length === 1) { rows(box); continue; }
+    const d = el('details'), s = el('summary'); s.append(portBox(mod, names, g.label), el('span', 'dim', ` ${m.length}`)); d.append(s); box.append(d);
+    let made = false; const fill1 = () => { if (!made) { made = true; rows(d); } };
+    d.ontoggle = () => { if (d.open) fill1(); };
+    if (open || find && m.length <= 30) { fill1(); d.open = true; }
+  }
+  return { box, what: [mod, shownNames] };
+}
+// 위쪽 Ports 단추: 지금 화면에 보이는 모듈의 포트를 한곳에서 고른다.
+let portWhat = [];
+function drawPorts() {
+  const b = $('portMods'), find = $('portFind').value.trim().toLowerCase(), done = new Set(), mds = []; b.replaceChildren(); portWhat = []; if (!root) return;
+  const add = mod => { const n = D.modules[mod].n, md = modNow.get(mod); if (!done.has(n) && md && md.ports.length) { done.add(n); mds.push(md); } };
+  const walk = L => { add(L.mod); for (const q of L.boxes) q.inner ? walk(q.inner) : add(q.b.mod); }; walk(root);
+  for (const md of mds) {
+    const n = D.modules[md.mod].n, q = portList(md, find); if (!q.what[1].length) continue;
+    portWhat.push(q.what);
+    const d = el('details', 'pmod'), s = el('summary'); s.append(portBox(n, q.what[1], n), el('span', 'dim', ` ${q.what[1].length}`)); d.append(s, q.box); d.open = !!find || mds.length === 1 || !!sel && sel.mod === md.mod; b.append(d);
+  }
+  if (!portWhat.length) b.append(el('div', 'dim', 'No matching ports'));
+  syncPorts();
+}
+$('ports').ontoggle = () => { if ($('ports').open) drawPorts(); };
+$('portFind').oninput = drawPorts;
+$('portAll').onclick = () => setPorts(portWhat, true);
+$('portNone').onclick = () => setPorts(portWhat, false);
+
+/* ---------- 소스 열기 ---------- */
+let noteTimer = 0;
+const note = t => { clearTimeout(noteTimer); $('busy').textContent = t; $('busy').hidden = false; noteTimer = setTimeout(() => { if ($('busy').textContent === t) $('busy').hidden = true; }, 2500); };
+async function openSource(mod) {
+  const m = D.modules[mod]; if (m.k === 'b') return note(`${m.n} has no source file (undefined module)`);
+  const r = await busy('Opening editor…', () => api(`/api/edit?id=${mod}&editor=${O.editor}`, { method: 'POST' }));
+  if (r) note(`${m.file}:${m.line} opened in ${r.editor}`);
+}
 
 /* ---------- 오른쪽 정보 ---------- */
 const table = (heads, rows) => {
@@ -1282,6 +1386,7 @@ async function select(n) {
   const add = (t, f) => { const b = el('button', '', t); b.onclick = f; btns.append(b); };
   if (m.ty) s.append(el('p', '', `${{ fsm: 'FSM', fifo: 'FIFO', mem: 'Memory' }[m.ty]}: ${m.why}`));
   if (inside(m)) s.append(el('div', 'dim', `Contains ${inside(m)}`));
+  if (m.k !== 'b') add('Open source', () => openSource(n.mod));
   add('Zoom in', () => zoomTo(locate(n.path)));
   const up = n.path.slice(0, n.path.lastIndexOf(SEP));
   if (cache.has(up)) S.focus.get(up) === n.path ? add('Show all blocks', () => focusOn(up, null)) : cache.get(up).layout.boxes.length > 2 && add('Show only connected blocks', () => focusOn(up, n.path));
@@ -1301,8 +1406,9 @@ async function select(n) {
   }
   const over = new Set(n.insts && n.insts[0].o || []);
   if (m.p.length) s.append(el('h4', '', over.size ? `Parameters (${over.size} overridden)` : 'Parameters'), table(['Name', 'Value', ''], [...m.p].sort((a, b) => over.has(b[0]) - over.has(a[0])).map(q => [...q, over.has(q[0]) ? 'overridden' : 'default'])));
-  const dn = { i: 'input', o: 'output', b: 'inout', f: 'interface', '?': 'unknown' };
-  s.append(el('h4', '', `Ports (${md.ports.length})`), table(['Name', 'Direction', '>Width'], md.ports.slice(0, 1000).map(p => [p.n + (p.t ? ` (${p.t})` : ''), dn[p.d], p.d === 'f' ? '' : p.w])));
+  const ports = portList(md, '', md.ports.length <= 20), head = el('h4'); head.append(portBox(m.n, ports.what[1], `Ports (${md.ports.length})`));
+  if (md.ports.length) s.append(head, el('div', 'dim', 'Uncheck to hide a port and its wires on every instance of this module.'), ports.box);
+  syncPorts();
   s.hidden = false;
 }
 function showEdge(L, e) {
@@ -1612,11 +1718,12 @@ $('bPdf').onclick = () => {
 /* ---------- 뷰 저장 ---------- */
 let views = [];
 const viewKey = () => 'views:' + D.root;
-const snap = name => ({ name, top: D.tops[topIdx].n, open: [...S.open], groups: [...S.groups], unstacked: [...S.unstacked], pos: [...S.pos], focus: [...S.focus], V: { ...V }, w: VW, h: VH, opt: { simple: O.simple, hideClk: O.hideClk, stack: O.stack, group: O.group, hideNc: O.hideNc, logic: O.logic, brief: O.brief, proto: O.proto, color: O.color } });
+const snap = name => ({ name, top: D.tops[topIdx].n, open: [...S.open], groups: [...S.groups], unstacked: [...S.unstacked], pos: [...S.pos], focus: [...S.focus], hide: packHidden(), V: { ...V }, w: VW, h: VH, opt: { simple: O.simple, hideClk: O.hideClk, stack: O.stack, group: O.group, hideNc: O.hideNc, logic: O.logic, brief: O.brief, proto: O.proto, color: O.color } });
 const applyView = v => busy('Opening view…', async () => {
   const t = D.tops.findIndex(x => x.n === v.top); if (t < 0) throw new Error(`Top module ${v.top} is not in the current design`);
   topIdx = t; $('topSel').value = t; resetState(); S.open = new Set(v.open); S.groups = new Set(v.groups); S.unstacked = new Set(v.unstacked); S.pos = new Map((v.pos || []).map(([p, o]) => [p, { ...o, v: ++posV }])); S.focus = new Map(v.focus || []);
-  Object.assign(O, { brief: false }, v.opt); syncOptions(); saveOptions(); await relayout(); syncTree(); arranged();
+  if (v.hide) { loadHidden(v.hide); hideV++; store('ports:' + D.root, v.hide).catch(e => console.warn(e.message)); }
+  Object.assign(O, { brief: false }, v.opt); syncOptions(); saveOptions(); await relayout(); syncTree(); arranged(); syncPorts();
   anim++; V = { k: v.V.k, x: v.V.x + (VW - v.w) / 2, y: v.V.y + (VH - v.h) / 2 }; draw();
 });
 function drawViews() {
@@ -1706,7 +1813,8 @@ function setDesign(d) {
 async function load(d) {
   setDesign(d); topIdx = 0; root = null; treeOpen.clear(); $('side').hidden = true; resetState();
   views = (await store(viewKey()).catch(() => null)) || []; drawViews();
-  await start();
+  loadHidden(await store('ports:' + D.root).catch(() => null)); hideV++;
+  await start(); syncPorts();
 }
 async function rankDomains() {
   const kind = DOM[O.color] ? O.color : 'clk', top = D.tops[topIdx], md = await getMod(top.m), t = new Map();
@@ -1724,12 +1832,13 @@ $('bMore').onclick = () => root && busy('Laying out…', async () => {
   if (add.length > 150) throw new Error(`Expanding ${add.length} blocks at once is too large. Use + on the blocks you need`);
   add.forEach(p => S.open.add(p)); await relayout(); fit();
 });
-const syncOptions = () => { if (O.color === 'mod') O.color = 'type'; document.querySelectorAll('[data-o]').forEach(c => { c.checked = O[c.dataset.o]; }); $('color').value = O.color; theme(); };
+const syncOptions = () => { if (O.color === 'mod') O.color = 'type'; document.querySelectorAll('[data-o]').forEach(c => { c.checked = O[c.dataset.o]; }); $('color').value = O.color; $('editor').value = O.editor || ''; theme(); };
 document.querySelectorAll('[data-o]').forEach(c => {
   c.onchange = () => { const k = c.dataset.o; O[k] = c.checked; saveOptions(); theme(); if (root && k !== 'dark' && k !== 'auto') busy('Laying out…', async () => { await relayout(); fit(); }); };
 });
+$('editor').onchange = e => { O.editor = e.target.value; saveOptions(); };
 $('color').onchange = async e => { O.color = e.target.value; saveOptions(); if (D) await rankDomains(); legend(); draw(); };
-document.addEventListener('pointerdown', e => { for (const id of ['opts', 'views', 'exp']) if (!$(id).contains(e.target)) $(id).open = false; });
+document.addEventListener('pointerdown', e => { for (const id of ['opts', 'views', 'exp', 'ports']) if (!$(id).contains(e.target)) $(id).open = false; });
 function theme() { $('bWires').textContent = O.brief ? 'Show all wires' : 'Main flow'; $('bWires').hidden = !O.simple; C = O.dark ? DARK : LIGHT; document.documentElement.classList.toggle('dark', O.dark); legend(); draw(); }
 
 theme();

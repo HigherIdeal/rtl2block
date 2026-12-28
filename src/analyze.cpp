@@ -124,7 +124,7 @@ struct Module {
     std::string name, key;
     char kind = 'm';  // m: module, b: blackbox
     std::vector<std::pair<std::string, std::string>> params;
-    std::string file;
+    std::string file, full;  // 화면용 상대 경로, 절대 경로
     size_t line = 0;
     std::vector<Port> ports;
     std::vector<Inst> insts;
@@ -259,6 +259,7 @@ private:
         m.line = sm.getLineNumber(loc);
         std::error_code ec;
         auto full = sm.getFullPath(loc.buffer());
+        m.full = u8(fs::absolute(full, ec));
         auto rel = fs::relative(full, root, ec);
         m.file = u8(ec || rel.empty() ? full : rel);
     }
@@ -2050,6 +2051,7 @@ Design analyze(const AnalyzeOptions& opt) {
         for (auto& i : m.insts) { j.comma(); j.raw("[").str(i.name).raw(",").num(uint64_t(i.mod)).raw("]"); }
         j.raw("]}");
         d.modules.push_back(moduleJson(m));
+        d.sources.emplace_back(m.full, m.line);
         d.netNames.emplace_back();
         if (m.uses) for (auto& n : m.nets) d.netNames.back().push_back(n.name);
         if (m.kind == 'm' && m.uses)

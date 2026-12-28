@@ -17,6 +17,7 @@
   <button id="bFold">Collapse</button>
   <button id="bFit" title="Shortcut: F">Fit</button>
   <button id="bWires" title="Switch between the main flow and every connection">Show all wires</button>
+  <details id="ports" class="pop"><summary id="portSum" title="Choose which interfaces and ports to show">Ports</summary><div class="menu"><div class="row"><input id="portFind" class="grow" placeholder="Filter (axi, irq, ...)" autocomplete="off"><button id="portAll">Check all</button><button id="portNone">Uncheck all</button></div><div id="portMods"></div></div></details>
   <button id="bAuto" hidden title="Discard moved positions and lay out automatically">Auto layout</button>
   <button id="bFF">FF report</button>
   <button id="bIssues" hidden></button>
@@ -35,6 +36,7 @@
     <label><input type="checkbox" data-o="logic"> Show logic block</label>
     <label><input type="checkbox" data-o="auto"> Refresh when files change</label>
     <label><input type="checkbox" data-o="dark"> Dark mode</label>
+    <label>Source editor <select id="editor"><option value="">Automatic</option><option value="gvim">gvim</option><option value="vim">vim (terminal)</option><option value="vi">vi (terminal)</option></select></label>
   </div></details>
 </header>
 <main>

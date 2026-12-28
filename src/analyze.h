@@ -22,6 +22,7 @@ struct Design {
     std::string ffCsv;
     std::vector<std::vector<std::string>> netNames;  // 모듈별 신호 이름 (검색용)
     std::vector<std::string> files;                  // 읽은 파일 (변경 감지용)
+    std::vector<std::pair<std::string, size_t>> sources;  // 모듈별 원본 파일(절대 경로)과 줄. 정의가 없으면 빈 값
     uint64_t fingerprint = 0;
 };
 
