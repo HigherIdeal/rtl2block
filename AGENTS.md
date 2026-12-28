@@ -4,8 +4,6 @@
 
 ## 남은 일
 
-- v0.6.0 릴리즈가 아직 게시되지 않았습니다. 소스와 `CHANGELOG.md`는 준비되어 있습니다.
-  Actions의 Release 워크플로를 실행하면(`gh workflow run release.yml`) 빌드, 시험, 태그, 게시까지 합니다. GitHub에서 돌려 본 적은 아직 없습니다.
 - 실제 RHEL 8과 Windows PC에서 실행 확인
 - LICENSE 파일 없음. 소유자가 정해야 합니다.
 - 블록에서 해당 코드로 이동하고 강조하는 기능은 나중에 하기로 미뤘습니다.
