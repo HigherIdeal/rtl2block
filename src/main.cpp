@@ -2,11 +2,13 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <random>
 #include <sstream>
+#include <thread>
 #include <tuple>
 
 #include "analyze.h"
@@ -17,6 +19,8 @@
 #include <windows.h>
 #include <shellapi.h>
 #else
+#include <fcntl.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -34,6 +38,7 @@ static const char* usage =
     "  --exclude 문자열  경로에 이 문자열이 있는 파일 제외 (여러 번 가능)\n"
     "  --single-unit     모든 파일을 한 컴파일 단위로 처리\n"
     "  --port 번호       화면 포트 (기본: 자동)\n"
+    "  --browser 이름    화면을 띄울 브라우저 (예: firefox, /opt/chrome/chrome)\n"
     "  --no-browser      브라우저를 열지 않고 주소만 표시\n"
     "  --report 파일     화면 없이 FF 리포트를 CSV로 저장하고 종료\n";
 
@@ -53,21 +58,77 @@ static std::string randomToken() {
     return t;
 }
 
-static void openBrowser(const std::string& url) {
-#ifdef _WIN32
-    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-#else
-    if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return;
-    if (pid_t p = fork(); p == 0) {
-        if (fork() == 0) {
-            setsid();
-            if (!freopen("/dev/null", "w", stderr) || !freopen("/dev/null", "w", stdout)) _exit(1);
-            for (auto b : {"xdg-open", "firefox", "google-chrome", "chromium-browser", "chromium"})
-                execlp(b, b, url.c_str(), nullptr);  // 있으면 돌아오지 않는다
-        }
-        _exit(0);
+#ifndef _WIN32
+// PATH와 흔한 설치 위치에서 실행 파일을 찾는다.
+static std::string findProgram(const std::string& name) {
+    if (name.find('/') != name.npos) return access(name.c_str(), X_OK) ? "" : name;
+    const char* env = getenv("PATH");
+    std::istringstream dirs(std::string(env ? env : "") +
+                            ":/usr/bin:/usr/local/bin:/opt/google/chrome:/opt/microsoft/msedge:/usr/lib64/firefox:/snap/bin");
+    for (std::string d; std::getline(dirs, d, ':');) {
+        std::error_code ec;
+        fs::path p = fs::path(d) / name;
+        if (!d.empty() && fs::is_regular_file(p, ec) && !access(p.c_str(), X_OK)) return p.string();
     }
-    else if (p > 0) waitpid(p, nullptr, 0);
+    return "";
+}
+
+// 띄우는 데 성공하면 true. 곧바로 오류로 끝나면 false를 돌려 다음 후보를 쓰게 한다.
+static bool launch(const std::string& path, std::vector<std::string> args) {
+    // EDA 툴 환경의 라이브러리 경로가 시스템 브라우저를 깨뜨리는 일이 흔해서 빼고 넘긴다.
+    std::vector<char*> env, argv{const_cast<char*>(path.c_str())};
+    for (char** e = environ; *e; e++)
+        if (strncmp(*e, "LD_LIBRARY_PATH=", 16) && strncmp(*e, "LD_PRELOAD=", 11)) env.push_back(*e);
+    env.push_back(nullptr);
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+
+    posix_spawn_file_actions_t io;
+    posix_spawn_file_actions_init(&io);
+    for (int fd : {0, 1, 2}) posix_spawn_file_actions_addopen(&io, fd, "/dev/null", O_RDWR, 0);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);  // Ctrl+C가 브라우저까지 끄지 않게 한다
+    pid_t pid = 0;
+    int failed = posix_spawn(&pid, path.c_str(), &io, &attr, argv.data(), env.data());
+    posix_spawn_file_actions_destroy(&io);
+    posix_spawnattr_destroy(&attr);
+    if (failed) return false;
+    for (int i = 0; i < 30; i++) {
+        int st = 0;
+        if (waitpid(pid, &st, WNOHANG) == pid) return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    std::thread([pid] { waitpid(pid, nullptr, 0); }).detach();
+    return true;
+}
+#endif
+
+static void openBrowser(const std::string& url, const std::string& wanted) {
+#ifdef _WIN32
+    if (wanted.empty()) ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    else ShellExecuteA(nullptr, "open", wanted.c_str(), url.c_str(), nullptr, SW_SHOWNORMAL);
+#else
+    if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) {
+        fprintf(stderr, "그래픽 화면을 찾지 못했습니다(DISPLAY 없음). 데스크톱의 터미널에서 실행하세요.\n");
+        return;
+    }
+    auto open = [&](const std::string& name) {
+        auto p = findProgram(name);
+        if (p.empty()) return false;
+        // Chrome 계열은 주소창 없는 창으로, Firefox는 새 창으로 띄운다.
+        if (name.find("chrom") != name.npos || name.find("edge") != name.npos) return launch(p, {"--app=" + url});
+        if (name.find("firefox") != name.npos) return launch(p, {"--new-window", url});
+        return launch(p, {url});
+    };
+    if (!wanted.empty()) {
+        if (!open(wanted)) fprintf(stderr, "브라우저를 띄우지 못했습니다: %s\n", wanted.c_str());
+        return;
+    }
+    for (auto name : {"google-chrome", "google-chrome-stable", "chromium-browser", "chromium", "microsoft-edge",
+                      "microsoft-edge-stable", "firefox", "firefox-esr", "xdg-open"})
+        if (open(name)) return;
+    fprintf(stderr, "브라우저를 띄우지 못했습니다. 위의 화면 주소를 브라우저에 붙여 넣으세요.\n");
 #endif
 }
 
@@ -271,7 +332,7 @@ int main(int argc, char** argv) {
 #endif
     int port = 0;
     bool browser = true;
-    std::string report;
+    std::string report, wanted;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -290,6 +351,7 @@ int main(int argc, char** argv) {
         else if (a == "--exclude") current.excludes.push_back(next());
         else if (a == "--single-unit") current.singleUnit = true;
         else if (a == "--port") port = atoi(next().c_str());
+        else if (a == "--browser") wanted = next();
         else if (a == "--no-browser") browser = false;
         else if (a == "--report") report = next();
         else if (!a.empty() && a[0] == '-') {
@@ -327,7 +389,8 @@ int main(int argc, char** argv) {
     const std::string url = "http://" + host + "/#" + token;
     printf("\n화면 주소: %s\n종료하려면 이 창에서 Ctrl+C 를 누르세요.\n", url.c_str());
     fflush(stdout);
-    if (browser) openBrowser(url);
+    // 띄우는 동안에도 화면 요청에 답해야 하므로 따로 돌린다.
+    if (browser) std::thread(openBrowser, url, wanted).detach();
 
     Handler h = [&](const Request& r) -> Response {
         auto hh = r.headers.find("host");

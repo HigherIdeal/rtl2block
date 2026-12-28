@@ -1,5 +1,27 @@
 'use strict';
 // 화면. 서버가 준 설계 모델을 펼침 상태에 맞게 배치하고 캔버스에 그린다.
+
+// 구버전 Firefox(RHEL 8 초기판은 60/68)에 없는 기능을 채운다. 이 파일에서는 ?. ?? ||= 문법도 쓰지 않는다.
+const fill = (o, name, f) => { if (!o[name]) Object.defineProperty(o, name, { value: f, writable: true, configurable: true }); };
+fill(Array.prototype, 'at', function (i) { return this[i < 0 ? this.length + i : i]; });
+fill(Array.prototype, 'flatMap', function (f) { return [].concat(...this.map(f)); });
+fill(Object, 'fromEntries', list => { const o = {}; for (const [k, v] of list) o[k] = v; return o; });
+fill(Element.prototype, 'replaceChildren', function (...c) { this.textContent = ''; this.append(...c); });
+fill(window, 'ResizeObserver', class {
+  constructor(f) { this.f = f; }
+  observe(e) {
+    let was = '';
+    const look = () => { const now = e.clientWidth + ',' + e.clientHeight; if (now !== was) { was = now; this.f(); } requestAnimationFrame(look); };
+    look();
+  }
+});
+if (!window.HTMLDialogElement) for (const d of document.querySelectorAll('dialog')) {
+  d.classList.add('old');
+  Object.defineProperty(d, 'open', { get: () => d.hasAttribute('open') });
+  d.showModal = () => { d.setAttribute('open', ''); const f = d.querySelector('input,button,select'); if (f) f.focus(); };
+  d.close = () => d.removeAttribute('open');
+  addEventListener('keydown', e => { if (e.key === 'Escape' && d.open) { e.stopImmediatePropagation(); d.close(); } }, true);
+}
 const $ = id => document.getElementById(id);
 const token = location.hash.slice(1);
 const api = async (p, opt = {}) => {
@@ -216,7 +238,7 @@ const nodes = new Map();                // 경로 -> { mod, inst, parent } (강�
 
 const under = (set, path) => [...set].filter(x => x === path || x.startsWith(path + SEP)).sort().join('\f');
 const baseSig = path => [brief(), O.simple, O.hideClk, O.stack, O.group, O.hideNc, O.logic, O.proto].join() + '\v' + [S.open, S.groups, S.unstacked].map(s => under(s, path)).join('\v') + '\v' + [...S.focus].filter(([p]) => p === path || p.startsWith(path + SEP)).sort().join('\f') + '\v' + [...S.pos].filter(([p]) => p.startsWith(path + SEP)).map(([p, o]) => p + o.v).sort().join('\f');
-const sigOf = path => baseSig(path) + '\v' + (S.pos.get(path)?.v || 0);
+const sigOf = path => baseSig(path) + '\v' + ((S.pos.get(path) || {}).v || 0);
 
 /* ---------- 버스 프로토콜 알아보기 ---------- */
 // 포트 이름과 구조체 이름만 본다. 요청을 보내는 쪽(마스터)을 알면 선의 방향도 그쪽으로 잡는다.
@@ -250,7 +272,7 @@ function protocol(pins) {   // pins: 한쪽 끝의 [포트 이름, 이 끝이 �
   if (v.length) { const o = v.filter(q => q[1]).length; return { name: 'valid/ready', count: v.length, out: o * 2 === v.length ? null : o * 2 > v.length, soft: true }; }
   return null;
 }
-const typeOf = p => p.t?.split('.')[0];
+const typeOf = p => p.t && p.t.split('.')[0];
 
 // 큰 흐름 화면의 외부 입출력. 같은 블록으로 가는 포트를 버스별, 방향별로 묶어 이름을 붙인다.
 function pinPorts(md, blocks, top) {
@@ -360,7 +382,7 @@ function makeEdges(md, blocks, blockPorts, ownPorts, used) {
       const [m, z] = o.toA && !o.toB ? [e, o] : [o, e]; m.back = z.nets; m.pins[0].push(...z.pins[0]); m.pins[1].push(...z.pins[1]); m.bits = e.bits + o.bits; m.toA = m.toB = true; pair.set(k, m); continue;
     }
     const twin = e.a.b >= 0 && e.b.b >= 0 && pair.get(key(e.b, e.a));
-    if (twin) { twin.back = e.nets; twin.ret = e; twin.pins[0].push(...e.pins[1]); twin.pins[1].push(...e.pins[0]); twin.bits += e.bits; twin.toA ||= e.toB; twin.toB ||= e.toA; } else pair.set(key(e.a, e.b) + (e.a.b < 0 || e.b.b < 0 ? e.a.p.key + e.b.p.key : ''), e);
+    if (twin) { twin.back = e.nets; twin.ret = e; twin.pins[0].push(...e.pins[1]); twin.pins[1].push(...e.pins[0]); twin.bits += e.bits; twin.toA = twin.toA || e.toB; twin.toB = twin.toB || e.toA; } else pair.set(key(e.a, e.b) + (e.a.b < 0 || e.b.b < 0 ? e.a.p.key + e.b.p.key : ''), e);
   }
   // 요청을 보내는 블록이 왼쪽에 오도록 선의 앞뒤를 바꾼다.
   return [...pair.values()].map(know).map(({ ret, ...e }) => ret && e.lead === 'b' ? { ...e, a: ret.a, b: ret.b, nets: e.back, back: e.nets, toA: e.toB, toB: e.toA, lead: 'a' } : e);
@@ -370,13 +392,14 @@ function mainFlow(edges, md) {
   const bus = e => e.proto && !e.proto.soft, kept = edges.filter(e => !(e.a.b === -1 && e.a.p.far || e.b.b === -1 && e.b.p.far));
   // 마스터 -> 디코더 -> 슬레이브가 있으면 마스터 -> 슬레이브로 바로 가는 같은 버스는 겹쳐 그리지 않는다.
   const next = new Map(); for (const e of kept) if (bus(e) && e.b.b >= 0) { const k = e.proto.name + e.a.b; next.has(k) ? next.get(k).set(e.b.b, e) : next.set(k, new Map([[e.b.b, e]])); }
+  const inNext = (e, m, b) => { const t = next.get(e.proto.name + m); return !!t && t.has(b); };
   const out = [];
   for (const e of kept) {
-    const n = bus(e) && next.get(e.proto.name + e.a.b), mid = n && e.b.b >= 0 && [...n.keys()].find(m => m !== e.b.b && !next.get(e.proto.name + m)?.has(e.a.b) && next.get(e.proto.name + m)?.has(e.b.b));
-    if (mid != null && mid !== false) { const t = next.get(e.proto.name + mid).get(e.b.b); (t.also ||= []).push(e); } else out.push(e);
+    const n = bus(e) && next.get(e.proto.name + e.a.b), mid = n && e.b.b >= 0 && [...n.keys()].find(m => m !== e.b.b && !inNext(e, m, e.a.b) && inNext(e, m, e.b.b));
+    if (mid != null && mid !== false) { const t = next.get(e.proto.name + mid).get(e.b.b); (t.also = t.also || []).push(e); } else out.push(e);
   }
   // 화살표는 데이터가 가는 방향이다. ready만 되돌아오는 valid/ready는 한 방향으로 본다.
-  for (const e of out) if (e.back && e.proto?.soft && e.lead) { const back = e.lead === 'a' ? e.back : e.nets; if (back.reduce((s, n) => s + md.nets[n][1], 0) <= e.proto.count) { e.toA = e.lead === 'b'; e.toB = !e.toA; } }
+  for (const e of out) if (e.back && e.proto && e.proto.soft && e.lead) { const back = e.lead === 'a' ? e.back : e.nets; if (back.reduce((s, n) => s + md.nets[n][1], 0) <= e.proto.count) { e.toA = e.lead === 'b'; e.toB = !e.toA; } }
   return out;
 }
 const allNets = e => e.back || e.also ? [...new Set([...e.nets, ...(e.back || []), ...(e.also || []).flatMap(allNets)])] : e.nets;
@@ -408,7 +431,7 @@ function straighten(lines, boxes) {
   for (const e of lines) {
     const p = e.pts; if (p.length !== 4 || e.dots.length || Math.abs(p[1][0] - p[2][0]) > .5 || Math.abs(p[0][1] - p[3][1]) > 14) continue;
     for (const [end, i, y] of [[e.b, 3, p[0][1]], [e.a, 0, p[3][1]]]) {
-      const b = end.b >= 0 && boxes[end.b]; if (!b?.detail || y < b.y + 6 || y > b.y + b.h - 6) continue;
+      const b = end.b >= 0 && boxes[end.b]; if (!b || !b.detail || y < b.y + 6 || y > b.y + b.h - 6) continue;
       if (!free(e, Math.min(p[0][0], p[3][0]), Math.max(p[0][0], p[3][0]), y)) continue;
       e.pts = [[p[0][0], y], [p[3][0], y]]; e.bb = bounds(e.pts); break;
     }
@@ -469,8 +492,8 @@ async function layout(path, modId) {
 
   const ch = [], loose = [], pid = (b, p) => b + '/' + p.key;
   // 큰 흐름 화면에서는 한 곳에서 나가는 같은 종류의 선을 한 줄기로 모은다. 받는 쪽은 보내는 상대가 똑같은 선끼리만 모아야 없는 연결로 읽히지 않는다.
-  const kind = e => e.proto?.name || '', spot = q => q.b + (q.b < 0 || !kids[q.b].detail ? '/' + q.p.key : ''), fan = new Map(); if (brief()) for (const e of edges) { const k = spot(e.a) + kind(e); fan.set(k, (fan.get(k) || '') + ',' + spot(e.b)); }
-  for (const e of edges) { e.ka = spot(e.a) + kind(e); e.kb = spot(e.b) + kind(e) + '<' + fan.get(e.ka)?.split(',').sort(); }
+  const kind = e => e.proto ? e.proto.name : '', spot = q => q.b + (q.b < 0 || !kids[q.b].detail ? '/' + q.p.key : ''), fan = new Map(); if (brief()) for (const e of edges) { const k = spot(e.a) + kind(e); fan.set(k, (fan.get(k) || '') + ',' + spot(e.b)); }
+  for (const e of edges) { e.ka = spot(e.a) + kind(e); e.kb = spot(e.b) + kind(e) + '<' + (fan.get(e.ka) || '').split(',').sort(); }
   const joint = (q, i) => q === edges[i].a ? edges[i].ka : edges[i].kb;
   // 간단히 보기에서는 연결선마다 붙는 자리를 따로 두어 선이 겹치지 않게 한다.
   const ends = blocks.map(() => []), eid = (q, i) => { if (q.b < 0 || !kids[q.b].detail) return pid(q.b, q.p); const id = pid(q.b, q.p) + '/' + (brief() ? joint(q, i) : i); if (!ends[q.b].some(x => x[0] === id)) ends[q.b].push([id, q.p.side]); return id; };
@@ -573,7 +596,7 @@ async function layout(path, modId) {
   for (const p of ports) p.tip = lines.some(e => p.side === 'E' ? e.toB && e.b.b === -1 && e.b.p.key === p.key : e.toA && e.a.b === -1 && e.a.p.key === p.key);
   const lg = at.get('logic');
   // 다른 클럭 사이를 건너는 신호 (CDC 후보)
-  const cross = new Map(); for (const [n, a, b, sync] of md.cdc) if (domName(path, md, a) !== domName(path, md, b)) cross.set(n, sync && (cross.get(n) ?? 1));
+  const cross = new Map(); for (const [n, a, b, sync] of md.cdc) if (domName(path, md, a) !== domName(path, md, b)) cross.set(n, sync && (cross.has(n) ? cross.get(n) : 1));
   for (const e of lines) { e.all = allNets(e); e.cdc = e.all.filter(n => cross.has(n)); }
   const res = { path, mod: modId, md, cross, all, w: W, h: H, boxes, lines, ports, gx, logic: lg ? { x: lg.x + padX, y: lg.y + padY, w: 110, h: 46 } : null };
   // 상위 배치에서 쓰는 포트 묶음에는 m(원래 포트 번호)과 y가 있어야 한다.
@@ -600,7 +623,7 @@ function freeSpot(it, others) {
 const capture = L => ({ v: ++posV, b: Object.fromEntries([...L.boxes.map(b => [b.b.path, [b.x, b.y, b.w, b.h]]), ...(L.logic ? [[LOGIC, [L.logic.x, L.logic.y, L.logic.w, L.logic.h]]] : [])]), p: Object.fromEntries(L.ports.map(p => [p.side + p.key, p.y])) });
 
 function arrange(L, P) {
-  const boxes = L.boxes.map(b => ({ ...b })), logic = L.logic && { ...L.logic }, ports = L.ports.map(p => ({ ...p, y: P.p[p.side + p.key] ?? p.y }));
+  const boxes = L.boxes.map(b => ({ ...b })), logic = L.logic && { ...L.logic }, ports = L.ports.map(p => ({ ...p, y: p.side + p.key in P.p ? P.p[p.side + p.key] : p.y }));
   const known = [], fresh = [];
   for (const [o, key] of [...boxes.map(b => [b, b.b.path]), ...(logic ? [[logic, LOGIC]] : [])]) {
     const q = P.b[key];
@@ -896,7 +919,7 @@ function container(L, x, y, depth, info) {
   ctx.strokeStyle = on ? C.acc : C.boxS; ctx.strokeRect(...box(x, y, w, h));
   hits.push({ x, y, w, h, node: { path: L.path, mod: L.mod }, bg: true });
 
-  if (drag?.mv?.L === L) dots(x, y, w, h);
+  if (drag && drag.mv && drag.mv.L === L) dots(x, y, w, h);
   const pa = smooth(4.5, 8.5, 10 * k), net = hl && hl.get(L.path);
   const strong = [];
   const mine = q => sel && q.b >= 0 && L.boxes[q.b].b.path === sel.path;
@@ -1035,7 +1058,7 @@ function solid(o, x, y) {
   if (px < 6 || wide() > w) T = [];
   if (T.length && !o.inner) {
     const n = T.length, nh = n * px * 1.12, fp = Math.max(10 * k, least(11)), sp = Math.max(11 * k, least(11)), ip = Math.max(9.5 * k, least(10.5)), foot = m.tff || m.ti || black;
-    const over = b.insts?.[0].o, pv = over && over.map(q => `${q}=${(m.p.find(z => z[0] === q) || [0, '?'])[1]}`).join(', ');
+    const over = b.insts && b.insts[0].o, pv = over && over.map(q => `${q}=${(m.p.find(z => z[0] === q) || [0, '?'])[1]}`).join(', ');
     // 윗줄에는 종류 표시와 + 단추가 놓인다. 이름이 단추에 걸리면 그 아래로 내리고, 그럴 자리도 없으면 단추를 뺀다.
     const clash = btn && lift < 1 && w - textW(T[0], px, true) < 2 * bs + 10 * g, row = clash ? bs + 5 * g : 0;
     if (clash && h - row < nh) btn = false;
@@ -1126,7 +1149,7 @@ function trace(path, nets) {
     if (!out.has(p)) out.set(p, new Set());
     if (out.get(p).has(n)) continue;
     out.get(p).add(n);
-    const L = cache.get(p)?.layout; if (!L) continue;
+    const L = (cache.get(p) || {}).layout; if (!L) continue;
     for (const b of L.boxes) if (b.inner) { const c = b.b.insts[0].c; for (let i = 0; i < c.length; i += 2) if (c[i + 1] === n) q.push([b.b.path, b.inner.md.ports[c[i]].net]); }
     const me = nodes.get(p);
     if (me && p !== root.path) { const c = me.inst.c; for (let i = 0; i < c.length; i += 2) if (L.md.ports[c[i]].net === n) q.push([me.parent, c[i + 1]]); }
@@ -1208,31 +1231,32 @@ cv.addEventListener('pointermove', e => {
     draw(); return;
   }
   const h = hitAt(e.offsetX, e.offsetY), tip = $('tip');
-  let hv = h?.edge || null;
-  if (h?.node && !h.bg) { const at = h.node.path.lastIndexOf(SEP), L = cache.get(nodes.get(h.node.path)?.parent)?.layout; if (L && at > 0) hv = { L, i: L.boxes.findIndex(b => b.b.path === h.node.path) }; }
-  if (hv?.i !== hover?.i || hv?.L !== hover?.L || (hv?.pts || null) !== (hover?.pts || null)) { hover = hv; draw(); }
-  cv.style.cursor = h?.grip ? 'move' : h && (h.act || h.edge || (h.node && !h.bg)) ? 'pointer' : 'grab';
+  let hv = h && h.edge || null;
+  if (h && h.node && !h.bg) { const at = h.node.path.lastIndexOf(SEP), L = (cache.get((nodes.get(h.node.path) || {}).parent) || {}).layout; if (L && at > 0) hv = { L, i: L.boxes.findIndex(b => b.b.path === h.node.path) }; }
+  const was = hover || {}, now = hv || {};
+  if (now.i !== was.i || now.L !== was.L || (now.pts || null) !== (was.pts || null)) { hover = hv; draw(); }
+  cv.style.cursor = h && h.grip ? 'move' : h && (h.act || h.edge || (h.node && !h.bg)) ? 'pointer' : 'grab';
   let t = '';
-  if (h?.edge) t = (h.edge.proto ? protoName(h.edge.proto) + '\n' : '') + h.edge.all.slice(0, 8).map(n => { const q = h.L.md.nets[n]; return q[0] + (q[1] > 1 ? ` [${q[1]}b]` : ''); }).join('\n') + (h.edge.all.length > 8 ? `\n+${h.edge.all.length - 8} more` : '') + (h.edge.cdc.length ? `\nCDC candidates: ${h.edge.cdc.length}` : '');
-  else if (h?.tip) t = h.tip;
-  else if (h?.node && !h.bg) { const m = D.modules[h.node.mod]; t = m.n + '\n' + h.node.name + (m.k === 'b' ? '\nUndefined' : `\nFF ${full(ffOf(h.node))} bits`); if (DOM[O.color]) t += domainMix(h.node, O.color).slice(0, 4).map(([n, v]) => `\n${short(n)}: ${full(v)}`).join(''); }
+  if (h && h.edge) t = (h.edge.proto ? protoName(h.edge.proto) + '\n' : '') + h.edge.all.slice(0, 8).map(n => { const q = h.L.md.nets[n]; return q[0] + (q[1] > 1 ? ` [${q[1]}b]` : ''); }).join('\n') + (h.edge.all.length > 8 ? `\n+${h.edge.all.length - 8} more` : '') + (h.edge.cdc.length ? `\nCDC candidates: ${h.edge.cdc.length}` : '');
+  else if (h && h.tip) t = h.tip;
+  else if (h && h.node && !h.bg) { const m = D.modules[h.node.mod]; t = m.n + '\n' + h.node.name + (m.k === 'b' ? '\nUndefined' : `\nFF ${full(ffOf(h.node))} bits`); if (DOM[O.color]) t += domainMix(h.node, O.color).slice(0, 4).map(([n, v]) => `\n${short(n)}: ${full(v)}`).join(''); }
   tip.hidden = !t; tip.textContent = t; tip.style.left = Math.min(e.offsetX + 14, VW - 220) + 'px'; tip.style.top = e.offsetY + 16 + 'px';
 });
 cv.addEventListener('pointerup', e => {
   const d = drag; drag = null; cv.style.cursor = 'grab'; $('tip').hidden = true;
-  if (d?.mv) { const { x, y } = d.mv.b; if (x === d.mv.x && y === d.mv.y) { endMove(d.mv); draw(); } else drop(d.mv, x, y); return; }
+  if (d && d.mv) { const { x, y } = d.mv.b; if (x === d.mv.x && y === d.mv.y) { endMove(d.mv); draw(); } else drop(d.mv, x, y); return; }
   if (!d || d.moved || e.button) return;
   const h = hitAt(e.offsetX, e.offsetY);
-  if (h?.act) return h.act();
-  if (h?.edge) { hl = trace(h.L.path, h.edge.all); sel = null; showEdge(h.L, h.edge); }
-  else if (h?.node) { select(h.node); if (h.bg) hl = null; }
+  if (h && h.act) return h.act();
+  if (h && h.edge) { hl = trace(h.L.path, h.edge.all); sel = null; showEdge(h.L, h.edge); }
+  else if (h && h.node) { select(h.node); if (h.bg) hl = null; }
   else { sel = hl = null; $('side').hidden = true; }
   draw(); syncTree();
 });
-const cancelDrag = () => { if (drag?.mv) endMove(drag.mv); drag = null; draw(); };
+const cancelDrag = () => { if (drag && drag.mv) endMove(drag.mv); drag = null; draw(); };
 cv.addEventListener('pointercancel', cancelDrag);
 cv.addEventListener('pointerleave', () => { $('tip').hidden = true; if (hover) { hover = null; draw(); } });
-cv.addEventListener('dblclick', e => { const h = hitAt(e.offsetX, e.offsetY); if (h?.node) zoomTo(locate(h.node.path)); });
+cv.addEventListener('dblclick', e => { const h = hitAt(e.offsetX, e.offsetY); if (h && h.node) zoomTo(locate(h.node.path)); });
 cv.addEventListener('wheel', e => {
   e.preventDefault(); if (drag) return; anim++;
   const f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 16 : 1) * (e.ctrlKey ? .01 : .0016)), k = Math.min(1e6, Math.max(1e-4, V.k * f));
@@ -1275,7 +1299,7 @@ async function select(n) {
     const dm = domainMix(n, kind);
     if (dm.length) s.append(el('h4', '', head + ' domains'), table([head, '>FF bits'], dm.slice(0, 50).map(([q, v]) => [short(q), full(v)])));
   }
-  const over = new Set(n.insts?.[0].o || []);
+  const over = new Set(n.insts && n.insts[0].o || []);
   if (m.p.length) s.append(el('h4', '', over.size ? `Parameters (${over.size} overridden)` : 'Parameters'), table(['Name', 'Value', ''], [...m.p].sort((a, b) => over.has(b[0]) - over.has(a[0])).map(q => [...q, over.has(q[0]) ? 'overridden' : 'default'])));
   const dn = { i: 'input', o: 'output', b: 'inout', f: 'interface', '?': 'unknown' };
   s.append(el('h4', '', `Ports (${md.ports.length})`), table(['Name', 'Direction', '>Width'], md.ports.slice(0, 1000).map(p => [p.n + (p.t ? ` (${p.t})` : ''), dn[p.d], p.d === 'f' ? '' : p.w])));
@@ -1288,7 +1312,7 @@ function showEdge(L, e) {
   const name = q => q.b === -1 ? D.modules[L.mod].n + ' boundary' : q.b === -2 ? 'Logic' : L.boxes[q.b].b.name;
   const list = (a, b, nets) => {
     const t = table(['Signal', '>Width', ''], nets.map(n => [L.md.nets[n][0], L.md.nets[n][1], L.cross.has(n) ? 'CDC candidate' : '']));
-    [...t.tBodies[0].rows].forEach((r, i) => { r.className = 'pick'; r.onclick = () => { hl = trace(L.path, [nets[i]]); draw(); t.querySelector('.on')?.classList.remove('on'); r.classList.add('on'); }; });
+    [...t.tBodies[0].rows].forEach((r, i) => { r.className = 'pick'; r.onclick = () => { hl = trace(L.path, [nets[i]]); draw(); t.querySelectorAll('.on').forEach(x => x.classList.remove('on')); r.classList.add('on'); }; });
     s.append(el('h4', '', `${name(a)} to ${name(b)}`), t);
   };
   list(e.a, e.b, e.nets);  if (e.back) list(e.b, e.a, e.back);
@@ -1302,7 +1326,7 @@ function syncTree() {
   const t = $('tree'); t.replaceChildren();
   if (!D) return;
   const row = (name, mod, path, depth) => {
-    const m = D.modules[mod], r = el('div', 'n' + (sel?.path === path ? ' sel' : ''));
+    const m = D.modules[mod], r = el('div', 'n' + (sel && sel.path === path ? ' sel' : ''));
     r.style.paddingLeft = depth * 14 + 4 + 'px';
     const a = el('span', 'a', m.kids.length ? (treeOpen.has(path) ? '−' : '+') : '');
     a.onclick = e => { e.stopPropagation(); treeOpen.has(path) ? treeOpen.delete(path) : treeOpen.add(path); syncTree(); };
@@ -1326,11 +1350,11 @@ const go = path => busy('Laying out…', async () => {
     const st = makeBlocks(p, md).find(b => b.stack && b.insts.includes(inst));
     if (st) S.unstacked.add(st.path);
     const f = S.focus.get(p), nx = p + SEP + parts[i];
-    if (f && f !== nx && !cache.get(p)?.layout.boxes.some(b => b.b.path === nx)) S.focus.delete(p);   // 가려진 블록이면 집중 보기를 푼다
+    if (f && f !== nx && !(cache.has(p) && cache.get(p).layout.boxes.some(b => b.b.path === nx))) S.focus.delete(p);   // 가려진 블록이면 집중 보기를 푼다
     treeOpen.add(p); p = nx; mod = inst.m;
   }
   await relayout();
-  const L = cache.get(parts.slice(0, -1).join(SEP))?.layout, b = L?.boxes.find(x => x.b.path === path);
+  const L = (cache.get(parts.slice(0, -1).join(SEP)) || {}).layout, b = L && L.boxes.find(x => x.b.path === path);
   hl = null; await select(b ? b.b : { path, mod, name: parts.at(-1) });
   zoomTo(locate(path)); syncTree();
 });
@@ -1392,7 +1416,7 @@ async function goSignal(path, mod, net) {
   await go(path);
   hl = trace(path, [net]); sel = null;
   const md = await getMod(mod), n = md.nets[net], s = $('side');
-  const L = cache.get(path)?.layout, seenIn = L && L.lines.some(e => e.all.includes(net));
+  const L = (cache.get(path) || {}).layout, seenIn = L && L.lines.some(e => e.all.includes(net));
   s.replaceChildren(el('h3', '', n[0]), el('div', 'dim', shown(path)), el('p', '', `${full(n[1])} bits` + (n[3] === 'c' ? ', clock' : n[3] === 'r' ? ', reset' : '')));
   if (!seenIn) s.append(el('p', 'dim', n[3] && O.hideClk ? 'Clock and reset lines are hidden in Options.' : 'This signal does not connect blocks inside this module.'));
   const uses = []; for (const i of md.insts) for (let k = 0; k < i.c.length; k += 2) if (i.c[k + 1] === net) uses.push([i.n, (await getMod(i.m)).ports[i.c[k]].n]);
@@ -1409,7 +1433,7 @@ $('search').onblur = () => { $('results').hidden = true; };
 $('search').onkeydown = e => {
   if (e.key === 'Enter') pick(fi);
   else if (e.key === 'Escape') e.target.blur();
-  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const c = $('results').children; c[fi]?.classList.remove('on'); fi = Math.max(0, Math.min(found.length - 1, fi + (e.key === 'ArrowDown' ? 1 : -1))); c[fi]?.classList.add('on'); c[fi]?.scrollIntoView({ block: 'nearest' }); }
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const c = $('results').children; if (c[fi]) c[fi].classList.remove('on'); fi = Math.max(0, Math.min(found.length - 1, fi + (e.key === 'ArrowDown' ? 1 : -1))); if (c[fi]) { c[fi].classList.add('on'); c[fi].scrollIntoView({ block: 'nearest' }); } }
 };
 addEventListener('keyup', e => { if (e.key === ' ') space = false; });
 addEventListener('blur', () => { space = false; });
@@ -1489,7 +1513,7 @@ function arrow1(q) {
   return `M${n(bx)} ${n(by)}L${at(len, half)}L${at(len * .8, 0)}L${at(len, -half)}Z`;
 }
 { // 휠로 확대, 끌어서 이동
-  const v = $('fsmView'), view = () => { const r = v.getBoundingClientRect(), z = Math.max(FS.w / r.width, FS.h / r.height, .6); return FS.box ||= { x: FS.w / 2 - r.width * z / 2, y: FS.h / 2 - r.height * z / 2, z }; };
+  const v = $('fsmView'), view = () => { const r = v.getBoundingClientRect(), z = Math.max(FS.w / r.width, FS.h / r.height, .6); return FS.box = FS.box || { x: FS.w / 2 - r.width * z / 2, y: FS.h / 2 - r.height * z / 2, z }; };
   const put = () => { const r = v.getBoundingClientRect(), b = view(), s = v.firstElementChild; s.setAttribute('width', r.width); s.setAttribute('height', r.height); s.setAttribute('viewBox', `${b.x} ${b.y} ${r.width * b.z} ${r.height * b.z}`); };
   v.addEventListener('wheel', e => { e.preventDefault(); const r = v.getBoundingClientRect(), b = view(), z = Math.max(1e-5, Math.min(100, b.z * Math.exp(e.deltaY * .0016))), px = e.clientX - r.left, py = e.clientY - r.top; b.x += px * (b.z - z); b.y += py * (b.z - z); b.z = z; put(); }, { passive: false });
   v.addEventListener('pointerdown', e => { v.setPointerCapture(e.pointerId); FS.drag = [e.clientX, e.clientY]; });

@@ -28,8 +28,8 @@ th{position:sticky;top:0;background:var(--panel);cursor:pointer;white-space:nowr
 #results div{padding:4px 10px;cursor:pointer;overflow-wrap:anywhere}
 .pop{position:relative}.pop summary{cursor:pointer;list-style:none;border:1px solid var(--line);border-radius:2px;padding:4px 10px}
 .menu{position:absolute;right:0;top:34px;background:var(--panel);border:1px solid var(--line);border-radius:2px;padding:8px 12px;display:grid;gap:6px;white-space:nowrap}
-dialog{border:1px solid var(--line);border-radius:3px;background:var(--panel);color:var(--text);width:min(760px,92vw);max-height:88vh;padding:16px 20px}
-dialog::backdrop{background:#0006}#dlgTable{width:min(1100px,94vw)}h2{margin:0 0 10px;font-size:16px}
+dialog{border:1px solid var(--line);border-radius:3px;background:var(--panel);color:var(--text);width:760px;max-width:92vw;max-height:88vh;padding:16px 20px}
+dialog::backdrop{background:#0006}#dlgTable{width:1100px;max-width:94vw}h2{margin:0 0 10px;font-size:16px}
 .row{display:flex;gap:6px;align-items:center}.end{justify-content:flex-end;margin-top:10px}.row #path{flex:1}
 #dirs{height:260px;overflow:auto;border:1px solid var(--line);border-radius:2px;margin:8px 0}#dirs div{padding:3px 10px;cursor:pointer}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}.grid label{display:grid;gap:3px}.grid .chk{display:flex;align-items:center}textarea{min-height:52px;resize:vertical}
@@ -40,10 +40,12 @@ dialog::backdrop{background:#0006}#dlgTable{width:min(1100px,94vw)}h2{margin:0 0
 .tag{font-size:11px;border:1px solid var(--line);border-radius:4px;padding:0 4px;margin-right:6px;color:var(--dim)}
 tr.pick{cursor:pointer}tr.pick:hover,tr.on{background:var(--hover)}td{white-space:pre-line}#viewList{display:grid;gap:4px;max-height:50vh;overflow:auto}
 header{flex-wrap:wrap}#search{width:210px}#topSel{max-width:190px}
-#side .dim{overflow-wrap:anywhere}
+#side .dim{overflow-wrap:anywhere}#side .row{flex-wrap:wrap}
 td.r{white-space:nowrap}
-#dlgFsm{width:min(1200px,96vw);max-height:94vh}#fsmView{height:56vh;overflow:hidden;border:1px solid var(--line);background:#fff;cursor:grab;touch-action:none}#fsmView svg{display:block;user-select:none}#fsmTable{max-height:26vh;overflow:auto}
+#dlgFsm{width:1200px;max-width:96vw;max-height:94vh}#fsmView{height:56vh;overflow:hidden;border:1px solid var(--line);background:#fff;cursor:grab;touch-action:none}#fsmView svg{display:block;user-select:none}#fsmTable{max-height:26vh;overflow:auto}
 #fsmView .on .l{stroke:#1f4fd8;stroke-width:2.2}#fsmView .on .h,#fsmView .on text{fill:#1f4fd8}.key i.edge{border:1px solid var(--text)}.key i.dash{border-style:dashed}
 #fsmView:focus{outline:none}#fsmTable td{overflow-wrap:normal}#fsmTable td:nth-child(4){overflow-wrap:anywhere}
 #fsmView path,#fsmView rect,#fsmView circle{vector-effect:non-scaling-stroke}
 @media(max-width:1500px){header{gap:4px;padding:5px 8px}header button,header select,header summary,header input{padding:3px 7px;font-size:13px}header #search{width:150px}}
+/* <dialog>가 없는 구버전 브라우저 */
+dialog.old{display:none}dialog.old[open]{display:block;position:fixed;z-index:20;left:50%;top:50%;transform:translate(-50%,-50%);overflow:auto;box-shadow:0 0 0 100vmax #0006}

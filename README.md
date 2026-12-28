@@ -1,51 +1,33 @@
 # rtl2block
 
-폴더를 고르면 Verilog/SystemVerilog 계층과 top 모듈을 찾아 무한 캔버스에 블록 다이어그램으로 보여 줍니다.
-설치와 인터넷 연결이 필요 없는 실행 파일 하나입니다. 화면은 PC의 웹 브라우저에 뜹니다.
+Verilog/SystemVerilog 폴더를 고르면 계층과 top 모듈을 찾아 무한 캔버스에 블록 다이어그램으로 보여 줍니다.
+
+![예제 설계의 첫 화면](docs/images/main.png)
+
+- 파일 하나로 실행합니다. 설치, 패키지, 인터넷 연결이 필요 없습니다.
+- `+`로 한 단계씩 펼치고, 확대하면 FF 수와 포트 이름이 나타납니다.
+- FSM, FIFO, 메모리와 AXI, APB 같은 버스를 알아봅니다.
+- FF 리포트, FF 히트맵, 클럭과 리셋 도메인, CDC 후보, 상태 전이도, SVG/PDF 저장을 지원합니다.
 
 ## 실행
 
-- Windows: `rtl2block.exe`를 두 번 누릅니다.
-- Red Hat: `./rtl2block` 또는 `./rtl2block /path/to/rtl`
-- 시험용 RTL이 없으면 저장소의 `example/mini_soc` 폴더를 고르세요. 큰 설계는 NVDLA(github.com/nvdla/hw)의 `vmod` 폴더가 좋습니다.
+[Releases](https://github.com/HigherIdeal/rtl2block/releases/latest)에서 받아 압축을 풉니다.
 
-브라우저가 자동으로 열리지 않으면 창에 표시된 주소를 브라우저에 붙여 넣으세요. `--help`로 옵션을 볼 수 있습니다.
+**Linux** (RHEL 8 이상, x86_64)
 
-## 조작
+    tar xzf rtl2block-linux.tar.gz
+    cd rtl2block
+    ./rtl2block example/mini_soc      # 예제 열기
+    ./rtl2block /path/to/rtl          # 내 설계 열기
+    ./rtl2block                       # 화면에서 폴더 고르기
 
-| 동작 | 결과 |
-|---|---|
-| 휠 / 끌기 | 확대와 축소 (최대 100만 배) / 이동 |
-| 블록의 + / - | 하위 모듈 펼치기 / 접기 |
-| 크게 확대하기 | 블록 안에 포트 이름이 나타남. 파란 이름(`axi_* (12)`)을 누르면 묶음이 펼쳐짐 |
-| 선 누르기 | 두 블록 사이 신호 목록과 경로 강조 |
-| Color | 블록 종류(기본: FSM 파랑, FIFO 노랑, 메모리 초록, 나머지 흰색), FF 히트맵, 클럭 도메인과 CDC 후보, 리셋 도메인(리셋 없는 FF는 회색) 표시 |
-| 블록이나 선에 마우스 올리기 | 이어진 연결만 강조 |
-| 블록을 누른 뒤 Show only connected blocks | 그 블록과 바로 이어진 블록만 표시. 제목 옆 Show all로 복귀. 이 상태에서는 블록을 옮길 수 없음 |
-| 블록 끌기 | 10칸 격자에 맞춰 옮기고 선을 다시 그림. 펼친 블록은 제목을 잡고 끌기. `Ctrl+Z` 되돌리기, `Esc` 취소, Auto layout은 자동 배치로 복귀. 위치는 Views에 함께 저장 |
-| 빈 곳 끌기, 스페이스 또는 오른쪽 단추로 끌기 | 화면 이동 |
-| 블록의 `FSM` 표시 | 상태 전이도와 전이 조건 표. 종류는 코드 구조와 이름으로 추정한 결과라 빠지거나 틀릴 수 있음 |
-| Views, Export | 펼친 상태와 위치 저장, SVG와 PDF 저장 |
-| 블록 누르기 / 두 번 누르기 | 정보 보기 / 확대 |
-| `/`, `F`, `Esc` | 검색, 전체 보기, 선택 해제 |
+**Windows** (10 이상, x64): `rtl2block-windows.zip`을 풀고 `rtl2block.exe`를 두 번 누릅니다.
 
-## 알아 둘 점
+화면은 PC에 이미 있는 브라우저(Chrome, Edge, Firefox)에 뜹니다. 분석은 모두 PC 안에서 하며 설계를 밖으로 보내지 않습니다.
 
-- FF 비트 수는 RTL 기준 추정치입니다. 합성 결과와 다를 수 있습니다.
-- 정의가 없는 모듈은 점선 블록으로 그리고, 포트 방향은 연결로 추정합니다.
-- 같은 모듈을 여러 파일이 정의하면 경로 순서로 첫 파일을 씁니다. Messages에서 확인할 수 있습니다.
+## 문서
 
-- 기본 화면은 큰 흐름만 보여 줍니다. 외부 입출력은 테두리의 네모 핀에 이름을 붙이고, 디코더를 거치는 버스와 겹치는 직접 연결은 합칩니다. 네 블록 이상에 퍼지는 입출력과 클럭, 리셋은 선 없이 이름만 둡니다. 화살표는 데이터 방향입니다(한쪽 화살촉은 한 방향, 양쪽 화살촉은 양방향). ready만 되돌아오는 valid/ready는 한 방향으로 그립니다. 위의 Show all wires를 누르면 생략한 연결과 비트 수까지 나옵니다. FF 수와 포트 이름은 확대하면 나타납니다.
-- Options에서 Simple view까지 끄면 포트와 선을 하나하나 그립니다.
-- Simple view의 선에는 AXI, AXI-Lite, AXI-Stream, APB, AHB, TL-UL, Wishbone 이름이 붙고, 요청을 보내는 쪽이 왼쪽에 오도록 배치합니다. valid/ready 짝은 선에 마우스를 올리면 나옵니다. 포트 이름과 구조체 이름으로 추정한 것이라 이름 규칙이 다르면 나오지 않습니다. Options에서 끌 수 있습니다.
-- 리셋 도메인은 신호 이름과 연결로 나눕니다. 동기 리셋은 이름에 rst나 reset이 있을 때만 셉니다.
-- CDC 후보는 클럭 이름과 연결로 찾은 추정입니다. 서로 동기인 클럭도 나올 수 있고, 정의가 없는 모듈을 지나는 경로는 빠집니다.
-
-## 빌드
-
-CMake, Ninja, Python 패키지 `ziglang`이 필요합니다. Linux에서 두 OS용을 모두 만듭니다.
-
-    pip install ziglang==0.17.1
-    ./package.sh
-
-시험: `tests/run.sh <실행 파일>`
+- [사용 설명서](docs/USER_GUIDE.md): 조작, 화면 읽는 법, 명령줄 옵션, 문제 해결
+- [개발 문서](docs/DEVELOPMENT.md): 구조, 빌드, 시험
+- [변경 내역](CHANGELOG.md)
+- [사용한 오픈소스](THIRD_PARTY.txt)
